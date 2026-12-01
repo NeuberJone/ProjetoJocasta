@@ -11,6 +11,7 @@ from modules.operacao.m1_check import STATUS_NOT_CONFIGURED as M1_STATUS_NOT_CON
 from modules.operacao.models import Job
 from modules.operacao.parser import (
     build_auto_gap_job,
+    build_thumbnail_items,
     canonicalize_fabric_name,
     check_reimported_jobs,
     classify_reimported_jobs,
@@ -26,6 +27,8 @@ from modules.operacao.parser import (
     resolve_default_import_dir,
     resolve_mirror_jpg_path,
     resolve_mirror_target_cm,
+    resolve_thumbnail_output_path,
+    resolve_thumbnail_target_cm,
     split_dnd_files,
 )
 from modules.operacao.print_check import STATUS_INCOMPLETE, STATUS_NOT_AVAILABLE, STATUS_OK
@@ -387,7 +390,12 @@ class ImportLogFilesTests(unittest.TestCase):
         self.assertEqual(outcome.sec_alerts, 0)
         self.assertFalse(outcome.sec_unknown_format)
 
-    def test_secondary_check_skips_gap_jobs(self):
+    def test_secondary_check_also_runs_for_gap_jobs(self):
+        """Achado/pedido do usuário (23/11/2026): um avanço (ESPAÇO) deve
+        ser confirmado contra o log adicional igual a uma impressão
+        comum — antes ESPAÇO nunca era checado, então um avanço onde o
+        papel acabou no meio dele (sem deixar rastro nenhum na própria
+        altura declarada) passava sempre como se tivesse corrido bem."""
         tmp_dir = Path(tempfile.mkdtemp())
         path = self._write_log(
             tmp_dir, "a.txt", document="16-10 - Dryfit - Cliente A.jpeg", vpos_mm=250.0,
@@ -397,8 +405,43 @@ class ImportLogFilesTests(unittest.TestCase):
         )
         gap_job, real_job = outcome.jobs
         self.assertTrue(gap_job.is_gap)
-        self.assertEqual(gap_job.m1_status, "")
+        self.assertEqual(gap_job.m1_status, M1_STATUS_NOT_CONFIGURED)
         self.assertEqual(real_job.m1_status, M1_STATUS_NOT_CONFIGURED)
+
+    def test_secondary_check_gap_job_gets_a_real_status_from_the_daily_log(self):
+        """Mesmo achado acima, mas de ponta a ponta contra um log diário
+        real (não só o caso trivial de "pasta não configurada") — prova
+        que o avanço agora é de fato cruzado contra um lote físico, não
+        só que a chamada deixou de ser pulada."""
+        from modules.operacao.m1_check import STATUS_OK as M1_STATUS_OK
+        from modules.operacao.m1_check import clear_cache
+        self.addCleanup(clear_cache)
+        clear_cache()
+
+        tmp_dir = Path(tempfile.mkdtemp())
+        path = self._write_log(
+            tmp_dir, "a.txt", document="16-10 - Dryfit - Cliente A.jpeg", vpos_mm=250.0,
+            end_time="21/10/2026 10:00:00",
+        )
+
+        sec_folder = Path(tempfile.mkdtemp())
+        daily_dir = sec_folder / "main"
+        daily_dir.mkdir(parents=True)
+        (daily_dir / "Log[2026_10_21].txt").write_text(
+            "[软件][调试][10:00:05][000000] 作业【~section0.prn】打印完成.作业ID: 1, 作业状态 :10\n"
+            "[软件][调试][10:00:10][000000] 作业ID:1, 图像大小 : 2.68mm X 999.91mm\n"
+            "[软件][调试][10:00:30][000000] 作业打印完成，发送打印结果到RIP，作业状态:1, 作业名称:~section0.prn, "
+            "作业ID:1, 错误码:0, 总次数:1, 被调用次数:1\n",
+            encoding="gb18030",
+        )
+
+        outcome = import_log_files(
+            [path], type_rules=DEFAULT_RULES, secondary_log_enabled=True,
+            secondary_log_folder=str(sec_folder),
+        )
+        gap_job, real_job = outcome.jobs
+        self.assertEqual(gap_job.m1_status, M1_STATUS_OK)
+        self.assertEqual(real_job.m1_status, M1_STATUS_OK)
 
 
 class DetectMachineFromLogsTests(unittest.TestCase):
@@ -752,6 +795,27 @@ class ResolveMirrorTargetCmTests(unittest.TestCase):
             resolve_mirror_target_cm("custom", "abc")
 
 
+class ResolveThumbnailTargetCmTests(unittest.TestCase):
+    """`resolve_thumbnail_target_cm` é a mesma validação de
+    resolve_mirror_target_cm, mas pra largura do JPG ROLO (miniatura
+    visual do rolo) — configuração própria, separada da largura do JPG
+    espelhado (achado do usuário, 23/11/2026)."""
+
+    def test_mode_17_returns_17(self):
+        self.assertEqual(resolve_thumbnail_target_cm("17", ""), 17.0)
+
+    def test_custom_value_with_comma_decimal(self):
+        self.assertEqual(resolve_thumbnail_target_cm("custom", "9,5"), 9.5)
+
+    def test_custom_value_below_minimum_raises(self):
+        with self.assertRaises(ValueError):
+            resolve_thumbnail_target_cm("custom", "5")
+
+    def test_custom_value_above_maximum_raises(self):
+        with self.assertRaises(ValueError):
+            resolve_thumbnail_target_cm("custom", "45")
+
+
 class ResolveMirrorJpgPathTests(unittest.TestCase):
     """`resolve_mirror_jpg_path` extraiu, sem Tkinter, a escolha da
     pasta/nome do espelho JPG (pasta fixa cadastrada na impressora, com
@@ -797,6 +861,101 @@ class ResolveMirrorJpgPathTests(unittest.TestCase):
         printers = [self._printer(jpg_output_dir=str(mirror_dir), jpg_output_filename="saida.jpeg")]
         result = resolve_mirror_jpg_path("M1", tmp_dir / "rolo", "base", printers)
         self.assertEqual(result, mirror_dir / "saida.jpeg")
+
+
+class ResolveThumbnailOutputPathTests(unittest.TestCase):
+    """Mesmo padrão de ResolveMirrorJpgPathTests, só que pra pasta da
+    miniatura do rolo/Gabarito (thumb_output_dir, nunca reaproveita
+    jpg_output_dir do espelho) — o NOME do arquivo é sempre o nome do
+    rolo (pedido do usuário, 26/11/2026): `thumb_output_filename` (nome
+    fixo por impressora) deixou de ser usado pra nomear, exatamente pra
+    cada rolo virar o seu próprio arquivo, nunca sobrescrevendo o
+    Gabarito de um rolo anterior."""
+
+    def _printer(self, **kwargs) -> Printer:
+        defaults = dict(key="m1", name="M1", display_name="M1")
+        defaults.update(kwargs)
+        return Printer(**defaults)
+
+    def test_no_printer_registered_falls_back_to_default_dir_with_suffix(self):
+        tmp_dir = Path(tempfile.mkdtemp())
+        out_jpg_dir = tmp_dir / "rolo"
+        result = resolve_thumbnail_output_path("M1", out_jpg_dir, "M1-0001", [])
+        self.assertEqual(result, out_jpg_dir / "M1-0001_miniatura.jpg")
+
+    def test_printer_with_jpg_output_dir_but_no_thumb_dir_falls_back_to_default(self):
+        """achado: thumb_output_dir é um campo independente — ter a pasta
+        do espelho configurada não deve desviar a miniatura pra lá."""
+        tmp_dir = Path(tempfile.mkdtemp())
+        out_jpg_dir = tmp_dir / "rolo"
+        printers = [self._printer(jpg_output_dir=str(tmp_dir / "espelho"))]
+        result = resolve_thumbnail_output_path("M1", out_jpg_dir, "M1-0001", printers)
+        self.assertEqual(result, out_jpg_dir / "M1-0001_miniatura.jpg")
+
+    def test_printer_with_thumb_output_dir_names_file_after_the_roll(self):
+        tmp_dir = Path(tempfile.mkdtemp())
+        thumb_dir = tmp_dir / "miniaturas"
+        printers = [self._printer(thumb_output_dir=str(thumb_dir))]
+        result = resolve_thumbnail_output_path("M1", tmp_dir / "rolo", "M1-0001", printers)
+        self.assertEqual(result, thumb_dir / "M1-0001.jpg")
+        self.assertTrue(thumb_dir.is_dir())
+
+    def test_fixed_filename_config_is_ignored_name_still_comes_from_the_roll(self):
+        """thumb_output_filename (nome fixo antigo) fica no cadastro só
+        por compatibilidade — não tem mais efeito nenhum na nomeação."""
+        tmp_dir = Path(tempfile.mkdtemp())
+        thumb_dir = tmp_dir / "miniaturas"
+        printers = [self._printer(thumb_output_dir=str(thumb_dir), thumb_output_filename="saida")]
+        result = resolve_thumbnail_output_path("M1", tmp_dir / "rolo", "M1-0001", printers)
+        self.assertEqual(result, thumb_dir / "M1-0001.jpg")
+
+    def test_different_rolls_get_different_files_same_roll_overwrites(self):
+        """Pedido do usuário (26/11/2026): um Gabarito por rolo, nunca
+        mais sobrescrito por um rolo DIFERENTE — mas gerar de novo o
+        MESMO rolo (ex.: botão "Gerar Gabarito" repetido) sobrescreve o
+        arquivo desse rolo, sem criar cópias "_v2", "_v3"..."""
+        tmp_dir = Path(tempfile.mkdtemp())
+        thumb_dir = tmp_dir / "miniaturas"
+        printers = [self._printer(thumb_output_dir=str(thumb_dir))]
+
+        first = resolve_thumbnail_output_path("M1", tmp_dir / "rolo", "M1-0001", printers)
+        first.write_bytes(b"conteudo do rolo 1")
+        second = resolve_thumbnail_output_path("M1", tmp_dir / "rolo", "M1-0002", printers)
+        self.assertNotEqual(first, second)
+
+        regenerated = resolve_thumbnail_output_path("M1", tmp_dir / "rolo", "M1-0001", printers)
+        self.assertEqual(regenerated, first)
+
+
+class BuildThumbnailItemsTests(unittest.TestCase):
+    def _job(self, *, document, end_time, tipo="Pedido", real_mm=1000.0, is_gap=False):
+        return Job(
+            end_time=end_time, document=document, fabric="DRYFIT", pedido="Cliente A",
+            height_mm=real_mm, vpos_mm=0.0, real_mm=real_mm, src_file="/x/" + document,
+            tipo=tipo, is_gap=is_gap,
+        )
+
+    def test_items_are_sorted_by_end_time_not_import_order(self):
+        later = self._job(document="later.jpg", end_time=datetime(2026, 11, 21, 11, 0))
+        earlier = self._job(document="earlier.jpg", end_time=datetime(2026, 11, 21, 10, 0))
+        items = build_thumbnail_items([later, earlier], "")
+        self.assertEqual([i.label for i in items], ["earlier.jpg", "later.jpg"])
+
+    def test_gap_items_never_try_to_resolve_an_artwork_path(self):
+        gap = self._job(document="qualquer (avanço)", end_time=datetime(2026, 11, 21, 10, 0), is_gap=True)
+        items = build_thumbnail_items([gap], r"Z:\_Rodar")
+        self.assertTrue(items[0].is_gap)
+        self.assertIsNone(items[0].artwork_path)
+
+    def test_real_item_resolves_artwork_path_from_rodar_root(self):
+        tmp_dir = Path(tempfile.mkdtemp())
+        folder = tmp_dir / "21-11"
+        folder.mkdir(parents=True)
+        (folder / "arte.jpg").write_bytes(b"fake")
+
+        job = self._job(document="arte.jpg", end_time=datetime(2026, 11, 21, 10, 0), tipo="Pedido")
+        items = build_thumbnail_items([job], str(tmp_dir))
+        self.assertEqual(items[0].artwork_path, folder / "arte.jpg")
 
 
 class CanonicalizeFabricNameTests(unittest.TestCase):

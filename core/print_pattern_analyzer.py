@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from core.fabrics import known_fabric_names_with_aliases
+from core.sizes import known_size_names
 from core.print_pattern import (
     KIND_DATE,
     KIND_FABRIC,
@@ -34,9 +35,11 @@ from core.print_pattern import (
     KIND_NUMBER,
     KIND_NUMBER_LETTERS,
     KIND_SEPARATOR,
+    KIND_SIZE_PIECE,
     KIND_VARIABLE,
     MATCH_MODE_EXACT,
     MATCH_MODE_START,
+    PIECE_TYPE_CODES,
     Component,
     strip_extension,
 )
@@ -125,6 +128,16 @@ def _most_common_shape(shapes: List[Tuple[object, ...]]) -> Tuple[object, ...]:
     return best
 
 
+def _size_piece_pattern(size_names: Optional[List[str]]) -> Optional[re.Pattern]:
+    names = size_names if size_names is not None else known_size_names()
+    uniq = sorted({s.strip() for s in names if s and s.strip()}, key=len, reverse=True)
+    if not uniq:
+        return None
+    size_alt = "(?:" + "|".join(re.escape(s) for s in uniq) + ")"
+    type_alt = "(?:" + "|".join(re.escape(t) for t in PIECE_TYPE_CODES) + ")"
+    return re.compile(rf"^{size_alt}\s+{type_alt}(?:\s*X\s*\d+)?$", re.IGNORECASE)
+
+
 def _fabric_lookup(fabric_names: Optional[Dict[str, List[str]]]) -> Dict[str, str]:
     names = fabric_names if fabric_names is not None else known_fabric_names_with_aliases()
     out: Dict[str, str] = {}
@@ -148,7 +161,10 @@ class BlockSuggestion:
     matched_fabric: Optional[str] = None
 
 
-def _suggest_kind(texts: List[str], fabric_index: Dict[str, str], *, is_sole_block: bool) -> BlockSuggestion:
+def _suggest_kind(
+    texts: List[str], fabric_index: Dict[str, str], *, is_sole_block: bool,
+    size_pattern: Optional[re.Pattern] = None,
+) -> BlockSuggestion:
     sample = texts[0]
     if len(texts) >= 2:
         if len(set(texts)) == 1:
@@ -156,6 +172,8 @@ def _suggest_kind(texts: List[str], fabric_index: Dict[str, str], *, is_sole_blo
         if all(t.casefold() in fabric_index for t in texts):
             return BlockSuggestion(0, sample, KIND_FABRIC, confidence=CONFIDENCE_HIGH,
                                     matched_fabric=fabric_index[sample.casefold()])
+        if size_pattern is not None and all(size_pattern.match(t) for t in texts):
+            return BlockSuggestion(0, sample, KIND_SIZE_PIECE, confidence=CONFIDENCE_HIGH)
         if all(_RE_DATE_FULL.match(t) for t in texts):
             return BlockSuggestion(0, sample, KIND_DATE, confidence=CONFIDENCE_HIGH)
         if all(_RE_LETTERS_NUMBER_FULL.match(t) for t in texts):
@@ -170,6 +188,8 @@ def _suggest_kind(texts: List[str], fabric_index: Dict[str, str], *, is_sole_blo
     if sample.casefold() in fabric_index:
         return BlockSuggestion(0, sample, KIND_FABRIC, confidence=CONFIDENCE_HIGH,
                                 matched_fabric=fabric_index[sample.casefold()])
+    if size_pattern is not None and size_pattern.match(sample):
+        return BlockSuggestion(0, sample, KIND_SIZE_PIECE, confidence=CONFIDENCE_MEDIUM)
     if _RE_DATE_FULL.match(sample):
         return BlockSuggestion(0, sample, KIND_DATE, confidence=CONFIDENCE_MEDIUM)
     if _RE_LETTERS_NUMBER_FULL.match(sample):
@@ -199,7 +219,10 @@ class AnalysisResult:
 
 
 def analyze_examples(
-    examples: List[str], *, fabric_names: Optional[Dict[str, List[str]]] = None
+    examples: List[str],
+    *,
+    fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
 ) -> AnalysisResult:
     """Sugere uma estrutura (sequência de componentes) a partir de 1+
     exemplos de nome de arquivo. Sempre uma SUGESTÃO — quem decide é quem
@@ -228,13 +251,14 @@ def analyze_examples(
 
     assert primary_scan is not None
     fabric_index = _fabric_lookup(fabric_names)
+    size_pattern = _size_piece_pattern(size_names)
 
     content_block_indexes = [i for i, b in enumerate(primary_scan) if b.role == "content"]
     is_sole_block = len(content_block_indexes) == 1
     block_suggestions: List[BlockSuggestion] = []
     for pos, block_idx in enumerate(content_block_indexes):
         texts = [scan[block_idx].text.strip() for scan in aligned_scans]
-        sug = _suggest_kind(texts, fabric_index, is_sole_block=is_sole_block)
+        sug = _suggest_kind(texts, fabric_index, is_sole_block=is_sole_block, size_pattern=size_pattern)
         sug.position = pos
         block_suggestions.append(sug)
 

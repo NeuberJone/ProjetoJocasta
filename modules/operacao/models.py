@@ -80,6 +80,14 @@ class Block:
     def oldest_end(self) -> datetime:
         return min(j.end_time for j in self.Jobs)
 
+    @property
+    def is_gap(self) -> bool:
+        """Um bloco de ESPAÇO é sempre homogêneo — ou todo Job dele é
+        avanço, ou nenhum é (agrupado por `fabric`, e só ESPAÇO usa
+        `fabric="ESPAÇO"` — ver modules/operacao/parser.py:build_auto_gap_job).
+        Olhar só o primeiro Job basta."""
+        return bool(self.Jobs) and self.Jobs[0].is_gap
+
 
 @dataclass
 class PedidoSummary:

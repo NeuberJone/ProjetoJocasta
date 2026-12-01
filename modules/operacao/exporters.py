@@ -48,6 +48,14 @@ def _cm_to_px(cm: float, dpi: int) -> int:
     return max(1, int(round((float(cm) / 2.54) * int(dpi))))
 
 
+# Vermelho (pedido do usuário, 23/11/2026) pra destacar ESPAÇO, avisos de
+# impressão incompleta e observações na tabela detalhada — mesmo tom já
+# usado em _pdf_draw_header pro aviso de "ROLO DE TESTE" e em
+# core/prisma_report.py:_SPACE_TEXT/_OBSERVACAO_TEXT, nunca um vermelho
+# novo e ligeiramente diferente pro mesmo tipo de destaque.
+_WARN_RED = (0.75, 0.0, 0.0)
+
+
 _ROTATION_TRANSPOSE = {
     0: None,
     90: "ROTATE_90",
@@ -312,21 +320,44 @@ def _roll_total_m(blocks: List[Block]) -> float:
     return sum(b.total_m for b in blocks)
 
 
-def _pdf_draw_header(c, roll_name: str, machine: str, mode: str, page_w: float, top_y: float) -> float:
+def _tipos_label(pedidos: List[PedidoSummary] | None) -> str:
+    """Tipos de impressão distintos no rolo (pedido do usuário, 23/11/2026),
+    ex.: "REPOSIÇÃO - PEDIDO" — ordem de primeira aparição entre os
+    pedidos do rolo, nunca alfabética (evitaria inventar uma prioridade
+    entre eles que ninguém pediu)."""
+    seen: List[str] = []
+    for p in pedidos or []:
+        tipo = (p.tipo or "").strip().upper()
+        if tipo and tipo not in seen:
+            seen.append(tipo)
+    return " - ".join(seen)
+
+
+def _pdf_draw_header(
+    c, roll_name: str, machine: str, mode: str, page_w: float, top_y: float, tipos_label: str = "",
+) -> float:
+    c.setFillColorRGB(0, 0, 0)
     c.setFont("Helvetica-Bold", 14)
     c.drawString(40, top_y, f"Ordem do Rolo - {roll_name}")
+
+    # Tipos de impressão distintos no rolo (pedido do usuário, 23/11/2026),
+    # logo abaixo do nome do rolo, no mesmo tamanho — ex.: "REPOSIÇÃO - PEDIDO".
+    shift = 0
+    if tipos_label:
+        c.setFont("Helvetica-Bold", 14)
+        c.drawString(40, top_y - 18, tipos_label)
+        shift += 18
 
     # Rolo de teste (nome terminado em "_TESTE" — ver core.printlogs_db.
     # TEST_ROLL_SUFFIX): além da marca já estar no próprio nome, repete em
     # destaque (negrito + vermelho) pra nunca passar batido num comprovante
     # impresso — ele não representa produção real.
-    shift = 0
     if is_test_roll_name(roll_name):
         c.setFont("Helvetica-Bold", 10)
-        c.setFillColorRGB(0.75, 0, 0)
-        c.drawString(40, top_y - 18, "ROLO DE TESTE — não representa produção real")
+        c.setFillColorRGB(*_WARN_RED)
+        c.drawString(40, top_y - 18 - shift, "ROLO DE TESTE — não representa produção real")
         c.setFillColorRGB(0, 0, 0)
-        shift = 16
+        shift += 16
 
     c.setFont("Helvetica", 10)
     c.drawString(
@@ -379,6 +410,7 @@ def _pdf_draw_summary_table(
     mode: str,
     mirrored: bool,
     continuous: bool = False,
+    tipos_label: str = "",
 ) -> float:
     """
     Resumo:
@@ -430,8 +462,14 @@ def _pdf_draw_summary_table(
                 c.transform(-1, 0, 0, 1, page_w, 0)
 
             y = page_h - 40
-            y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+            y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
             y = _reprint_summary_header(y)
+
+        # ESPAÇO destacado em vermelho na linha inteira (pedido do
+        # usuário, 25/11/2026) — mesmo tom já usado na tabela detalhada
+        # (ver acima) e no Prisma (core/prisma_report.py:_SPACE_TEXT);
+        # faltava só aqui, no resumo (ordem do rolo).
+        c.setFillColorRGB(*(_WARN_RED if block.is_gap else (0, 0, 0)))
 
         x = 40
         c.drawString(x, y, str(index))
@@ -447,6 +485,7 @@ def _pdf_draw_summary_table(
         x += w_jobs
 
         c.drawString(x, y, block.newest_end.strftime("%d/%m/%Y %H:%M:%S"))
+        c.setFillColorRGB(0, 0, 0)
         y -= 14
 
     if _pdf_need_new_page(y, min_y=85, continuous=continuous):
@@ -458,7 +497,7 @@ def _pdf_draw_summary_table(
             c.transform(-1, 0, 0, 1, page_w, 0)
 
         y = page_h - 40
-        y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+        y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
 
     y -= 6
     c.setLineWidth(1)
@@ -486,6 +525,7 @@ def _pdf_draw_pedidos_table(
     mode: str,
     mirrored: bool,
     continuous: bool = False,
+    tipos_label: str = "",
 ) -> float:
     w_num = 30
     w_ped = 280
@@ -527,7 +567,7 @@ def _pdf_draw_pedidos_table(
                 c.transform(-1, 0, 0, 1, page_w, 0)
 
             y = page_h - 40
-            y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+            y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
             y = _reprint_pedidos_header(y)
 
         x = 40
@@ -565,6 +605,7 @@ def _render_report_body(
     (`continuous=True`, usado só no PDF intermediário de onde o JPG é
     renderizado — ver export_pdf_continuous). Não chama `c.save()`; quem
     chama decide isso. Retorna o `y` final após desenhar tudo."""
+    tipos_label = _tipos_label(pedidos)
 
     def _begin_page() -> None:
         if mirrored:
@@ -585,23 +626,24 @@ def _render_report_body(
             _end_page()
             _begin_page()
             y0 = page_h - 40
-            y0 = _pdf_draw_header(c, roll_name, machine, mode, page_w, y0)
+            y0 = _pdf_draw_header(c, roll_name, machine, mode, page_w, y0, tipos_label)
         y0 -= 4
         c.setLineWidth(1)
         c.line(40, y0, page_w - 40, y0)
         y0 -= 16
         c.setFont("Helvetica-Bold", 10)
-        c.drawCentredString(page_w / 2, y0, f"Rolo: {roll_name}")
+        c.drawString(40, y0, f"Rolo: {roll_name}")
         c.setFont("Helvetica", 10)
         return y0 - 14
 
     y = page_h - 40
     _begin_page()
-    y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+    y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
 
     if mode == "summary":
         y = _pdf_draw_summary_table(
-            c, blocks, y, page_w, page_h, roll_name, machine, mode, mirrored, continuous=continuous
+            c, blocks, y, page_w, page_h, roll_name, machine, mode, mirrored, continuous=continuous,
+            tipos_label=tipos_label,
         )
         y = _draw_roll_name_footer(y)
         _end_page()
@@ -667,7 +709,7 @@ def _render_report_body(
                 _end_page()
                 _begin_page()
                 y = page_h - 40
-                y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+                y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
                 y = _reprint_jobs_header(y)
 
             c.setLineWidth(1)
@@ -706,11 +748,15 @@ def _render_report_body(
                 _end_page()
                 _begin_page()
                 y = page_h - 40
-                y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+                y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
                 y = _reprint_jobs_header(y)
 
             x0 = 40
             c.setFont(font, fs_row)
+            # ESPAÇO destacado em vermelho na linha inteira (pedido do
+            # usuário, 23/11/2026) — mesmo tom já usado no Prisma
+            # (core/prisma_report.py:_SPACE_TEXT) pro mesmo tipo de linha.
+            c.setFillColorRGB(*(_WARN_RED if job.is_gap else (0, 0, 0)))
 
             c.drawString(x0, y, end_txt)
             _draw_wrapped_cell(c, x0 + w_end, y, doc_lines, font, fs_row, line_h)
@@ -727,15 +773,21 @@ def _render_report_body(
             y -= row_lines * line_h
 
             if obs_lines:
+                # Observação (e o aviso de impressão incompleta que
+                # observacao_with_warning antepõe a ela) sempre em
+                # vermelho, mesmo fora de uma linha de ESPAÇO — é o que
+                # mais precisa chamar atenção na conferência.
+                c.setFillColorRGB(*_WARN_RED)
                 _draw_wrapped_cell(c, x0 + 10, y, obs_lines, font_italic, fs_obs, line_h_obs)
                 y -= len(obs_lines) * line_h_obs
 
+    c.setFillColorRGB(0, 0, 0)
     y -= 6
     if _pdf_need_new_page(y, min_y=120, continuous=continuous):
         _end_page()
         _begin_page()
         y = page_h - 40
-        y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+        y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
 
     c.setLineWidth(1.5)
     c.line(40, y, page_w - 40, y)
@@ -745,7 +797,8 @@ def _render_report_body(
     # do relatório (PDF e JPG, já que o JPG é renderizado a partir deste PDF).
     if pedidos:
         y = _pdf_draw_pedidos_table(
-            c, pedidos, y, page_w, page_h, roll_name, machine, mode, mirrored, continuous=continuous
+            c, pedidos, y, page_w, page_h, roll_name, machine, mode, mirrored, continuous=continuous,
+            tipos_label=tipos_label,
         )
 
         y -= 10
@@ -753,10 +806,11 @@ def _render_report_body(
             _end_page()
             _begin_page()
             y = page_h - 40
-            y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y)
+            y = _pdf_draw_header(c, roll_name, machine, mode, page_w, y, tipos_label)
 
     y = _pdf_draw_summary_table(
-        c, blocks, y, page_w, page_h, roll_name, machine, mode, mirrored, continuous=continuous
+        c, blocks, y, page_w, page_h, roll_name, machine, mode, mirrored, continuous=continuous,
+        tipos_label=tipos_label,
     )
     y = _draw_roll_name_footer(y)
 
@@ -837,7 +891,7 @@ def _build_prisma_report_data(
             fabric=block.fabric,
             file_count=block.job_count,
             metros_label=fmt_m(block.total_m),
-            is_space=bool(block.Jobs) and block.Jobs[0].is_gap,
+            is_space=block.is_gap,
             last_end_label=block.newest_end.strftime("%d/%m/%Y %H:%M:%S"),
         )
         for block in blocks
@@ -860,6 +914,7 @@ def _build_prisma_report_data(
         prints_count=prints_count,
         pedidos_count=len(pedidos),
         fabrics_count=len(fabric_order),
+        tipos_label=_tipos_label(pedidos),
         normal_pedidos_count=normal_pedidos_count,
         reposicao_files_count=reposicao_files_count,
         reposicao_operator_label=reposicao_operator_label,

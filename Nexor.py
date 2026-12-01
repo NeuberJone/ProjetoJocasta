@@ -719,7 +719,10 @@ class Nexor(RootBase):
         frm.pack(fill="both", expand=True)
         dialog_header(frm, "Impressoras", "Máquinas disponíveis e destino dos JPGs espelhados.").pack(fill="x")
 
-        cols = ("display_name", "name", "computer", "speed", "log_dir", "jpg_dir", "jpg_filename", "jpg_rot", "sec_log", "notes")
+        cols = (
+            "display_name", "name", "computer", "speed", "log_dir", "jpg_dir", "jpg_filename",
+            "thumb_dir", "thumb_filename", "jpg_rot", "sec_log", "notes",
+        )
         tree = ttk.Treeview(frm, columns=cols, show="headings", height=8)
         for col, txt, w in [
             ("display_name", "Nome de exibição", 100),
@@ -729,6 +732,8 @@ class Nexor(RootBase):
             ("log_dir", "Pasta dos logs", 190),
             ("jpg_dir", "Pasta do JPG espelhado", 190),
             ("jpg_filename", "Nome do arquivo", 120),
+            ("thumb_dir", "Pasta da miniatura", 190),
+            ("thumb_filename", "Nome da miniatura", 120),
             ("jpg_rot", "Orientação", 80),
             ("sec_log", "Log adicional", 110),
             ("notes", "Observações", 120),
@@ -860,9 +865,38 @@ class Nexor(RootBase):
             style="Muted.TLabel",
         ).grid(row=6, column=1, columnspan=3, sticky="w", padx=6)
 
-        ttk.Label(form, text="Orientação do JPG espelhado:").grid(row=7, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(form, text="Pasta da miniatura do rolo:").grid(row=7, column=0, sticky="w", pady=(2, 0))
+        var_thumb_dir = tk.StringVar()
+        ttk.Entry(form, textvariable=var_thumb_dir, width=46).grid(
+            row=7, column=1, columnspan=2, sticky="we", padx=6, pady=(2, 0)
+        )
+
+        def on_browse_thumb_dir() -> None:
+            folder = filedialog.askdirectory(title="Pasta para salvar a miniatura do rolo desta impressora")
+            if folder:
+                var_thumb_dir.set(folder)
+
+        ttk.Button(form, text="Procurar…", command=on_browse_thumb_dir).grid(
+            row=7, column=3, sticky="w", padx=6, pady=(2, 0)
+        )
+
+        ttk.Label(form, text="Nome do arquivo da miniatura:").grid(row=8, column=0, sticky="w", pady=(2, 0))
+        var_thumb_filename = tk.StringVar()
+        ttk.Entry(form, textvariable=var_thumb_filename, width=28).grid(
+            row=8, column=1, sticky="w", padx=6, pady=(2, 0)
+        )
+        ttk.Label(
+            form,
+            text=(
+                "(opcionais — miniatura do rolo impresso, ver Configurações · Exportação; "
+                "sem a pasta da origem das artes configurada ali, nada é gerado)"
+            ),
+            style="Muted.TLabel", wraplength=500,
+        ).grid(row=8, column=2, columnspan=2, sticky="w", padx=6)
+
+        ttk.Label(form, text="Orientação do JPG espelhado:").grid(row=9, column=0, sticky="w", pady=(10, 0))
         rot_row = ttk.Frame(form)
-        rot_row.grid(row=7, column=1, columnspan=3, sticky="w", pady=(10, 0))
+        rot_row.grid(row=9, column=1, columnspan=3, sticky="w", pady=(10, 0))
         var_jpg_rotation = tk.IntVar(value=0)
         for text, value in (("0°", 0), ("90°", 90), ("180°", 180), ("270°", 270)):
             ttk.Radiobutton(rot_row, text=text, value=value, variable=var_jpg_rotation).pack(
@@ -875,11 +909,11 @@ class Nexor(RootBase):
         ttk.Checkbutton(
             form, text="Log adicional (cruza com outro log pra confirmar a impressão real)",
             variable=var_sec_enabled,
-        ).grid(row=8, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        ).grid(row=10, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
-        ttk.Label(form, text="Pasta do log adicional:").grid(row=9, column=0, sticky="w", pady=(2, 0))
+        ttk.Label(form, text="Pasta do log adicional:").grid(row=11, column=0, sticky="w", pady=(2, 0))
         ent_sec_folder = ttk.Entry(form, textvariable=var_sec_folder, width=46)
-        ent_sec_folder.grid(row=9, column=1, columnspan=2, sticky="we", padx=6, pady=(2, 0))
+        ent_sec_folder.grid(row=11, column=1, columnspan=2, sticky="we", padx=6, pady=(2, 0))
 
         def on_browse_sec_folder() -> None:
             folder = filedialog.askdirectory(title="Pasta do log adicional (log diário da impressão real)")
@@ -887,7 +921,7 @@ class Nexor(RootBase):
                 var_sec_folder.set(folder)
 
         btn_sec_folder = ttk.Button(form, text="Procurar…", command=on_browse_sec_folder)
-        btn_sec_folder.grid(row=9, column=3, sticky="w", padx=6, pady=(2, 0))
+        btn_sec_folder.grid(row=11, column=3, sticky="w", padx=6, pady=(2, 0))
 
         def _update_sec_folder_state(*_a) -> None:
             state = "normal" if var_sec_enabled.get() else "disabled"
@@ -898,11 +932,11 @@ class Nexor(RootBase):
         _update_sec_folder_state()
 
         ttk.Label(form, text="Computador desta impressora:").grid(
-            row=10, column=0, sticky="w", pady=(10, 0)
+            row=12, column=0, sticky="w", pady=(10, 0)
         )
         var_computer_name = tk.StringVar()
         ttk.Entry(form, textvariable=var_computer_name, width=28).grid(
-            row=10, column=1, sticky="w", padx=6, pady=(10, 0)
+            row=12, column=1, sticky="w", padx=6, pady=(10, 0)
         )
 
         def on_detect_computer_name() -> None:
@@ -923,7 +957,7 @@ class Nexor(RootBase):
             var_computer_name.set(cn)
 
         ttk.Button(form, text="Detectar de um log…", command=on_detect_computer_name).grid(
-            row=10, column=2, columnspan=2, sticky="w", padx=6, pady=(10, 0)
+            row=12, column=2, columnspan=2, sticky="w", padx=6, pady=(10, 0)
         )
         ttk.Label(
             form,
@@ -934,14 +968,14 @@ class Nexor(RootBase):
                 "souber."
             ),
             style="Muted.TLabel", wraplength=680, justify="left",
-        ).grid(row=11, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        ).grid(row=13, column=0, columnspan=4, sticky="w", pady=(2, 0))
 
         ttk.Label(form, text="Pasta dos logs desta impressora:").grid(
-            row=12, column=0, sticky="w", pady=(10, 0)
+            row=14, column=0, sticky="w", pady=(10, 0)
         )
         var_log_dir = tk.StringVar()
         ttk.Entry(form, textvariable=var_log_dir, width=46).grid(
-            row=12, column=1, columnspan=2, sticky="we", padx=6, pady=(10, 0)
+            row=14, column=1, columnspan=2, sticky="we", padx=6, pady=(10, 0)
         )
 
         def on_browse_log_dir() -> None:
@@ -950,7 +984,7 @@ class Nexor(RootBase):
                 var_log_dir.set(folder)
 
         ttk.Button(form, text="Procurar…", command=on_browse_log_dir).grid(
-            row=12, column=3, sticky="w", padx=6, pady=(10, 0)
+            row=14, column=3, sticky="w", padx=6, pady=(10, 0)
         )
         ttk.Label(
             form,
@@ -959,7 +993,7 @@ class Nexor(RootBase):
                 "\"Importar logs\" direto nessa pasta, bastando selecionar os arquivos."
             ),
             style="Muted.TLabel", wraplength=680, justify="left",
-        ).grid(row=13, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        ).grid(row=15, column=0, columnspan=4, sticky="w", pady=(2, 0))
 
         def refresh_tree(select_key: str | None = None) -> None:
             tree.delete(*tree.get_children())
@@ -970,6 +1004,7 @@ class Nexor(RootBase):
                         pr.display_name, pr.name, pr.computer_name, f"{pr.speed_m_min:.2f}",
                         pr.log_import_dir,
                         pr.jpg_output_dir, pr.jpg_output_filename,
+                        pr.thumb_output_dir, pr.thumb_output_filename,
                         f"{pr.jpg_rotation}°",
                         "Sim" if pr.secondary_log_enabled else "Não",
                         pr.notes,
@@ -988,6 +1023,8 @@ class Nexor(RootBase):
             var_log_dir.set("")
             var_jpg_dir.set("")
             var_jpg_filename.set("")
+            var_thumb_dir.set("")
+            var_thumb_filename.set("")
             var_jpg_rotation.set(0)
             var_sec_enabled.set(False)
             var_sec_folder.set("")
@@ -1010,6 +1047,8 @@ class Nexor(RootBase):
             var_log_dir.set(pr.log_import_dir)
             var_jpg_dir.set(pr.jpg_output_dir)
             var_jpg_filename.set(pr.jpg_output_filename)
+            var_thumb_dir.set(pr.thumb_output_dir)
+            var_thumb_filename.set(pr.thumb_output_filename)
             var_jpg_rotation.set(pr.jpg_rotation)
             var_sec_enabled.set(pr.secondary_log_enabled)
             var_sec_folder.set(pr.secondary_log_folder)
@@ -1036,6 +1075,8 @@ class Nexor(RootBase):
                     log_import_dir=var_log_dir.get().strip(),
                     jpg_output_dir=var_jpg_dir.get().strip(),
                     jpg_output_filename=var_jpg_filename.get().strip(),
+                    thumb_output_dir=var_thumb_dir.get().strip(),
+                    thumb_output_filename=var_thumb_filename.get().strip(),
                     jpg_rotation=int(var_jpg_rotation.get()),
                     secondary_log_enabled=bool(var_sec_enabled.get()),
                     secondary_log_folder=var_sec_folder.get().strip(),

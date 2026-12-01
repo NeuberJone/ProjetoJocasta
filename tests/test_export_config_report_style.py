@@ -79,5 +79,41 @@ class ReportStyleDefaultsTests(IsolatedExportConfigTest):
         self.assertEqual(VALID_REPORT_STYLES, {REPORT_STYLE_CLASSIC, REPORT_STYLE_PRISMA})
 
 
+class ThumbnailWidthDefaultsTests(IsolatedExportConfigTest):
+    """Largura do JPG ROLO (miniatura visual do rolo) é uma configuração
+    própria, separada da largura do JPG espelhado (achado do usuário,
+    23/11/2026) — antes a miniatura reaproveitava `mirror_jpg_width_mode`
+    sem que isso fosse uma escolha."""
+
+    def test_fresh_install_defaults_to_17cm(self):
+        cfg = load_export_cfg()
+        self.assertEqual(cfg["thumb_jpg_width_mode"], "17")
+        self.assertEqual(cfg["thumb_jpg_width_cm_custom"], 17.0)
+
+    def test_old_config_without_thumb_width_key_still_resolves_to_default(self):
+        """Simula uma instalação existente, que salvou Exportacao.json
+        antes deste campo existir (já com uma largura de espelhado
+        diferente do padrão)."""
+        module_path = self._module_path()
+        module_path.write_text(
+            json.dumps({"mirror_jpg_width_mode": "21"}), encoding="utf-8",
+        )
+        cfg = load_export_cfg()
+        self.assertEqual(cfg["thumb_jpg_width_mode"], "17")
+        self.assertEqual(cfg["mirror_jpg_width_mode"], "21")
+
+    def test_custom_thumb_width_independent_from_mirror_width(self):
+        cfg = load_export_cfg()
+        cfg["mirror_jpg_width_mode"] = "21"
+        cfg["thumb_jpg_width_mode"] = "custom"
+        cfg["thumb_jpg_width_cm_custom"] = 9.5
+        save_export_cfg(cfg)
+
+        reloaded = load_export_cfg()
+        self.assertEqual(reloaded["mirror_jpg_width_mode"], "21")
+        self.assertEqual(reloaded["thumb_jpg_width_mode"], "custom")
+        self.assertEqual(reloaded["thumb_jpg_width_cm_custom"], 9.5)
+
+
 if __name__ == "__main__":
     unittest.main()

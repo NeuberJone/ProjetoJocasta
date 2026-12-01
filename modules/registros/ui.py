@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Optional
 
 from .helpers import format_m, payload_summary, safe_int
+from core import theme
 from core.paths import reveal_file_in_explorer
 from core.logging_config import get_logger, log_exception
 from core.order_files import folder_for_vendor, load_order_index
@@ -601,7 +602,9 @@ class PXSearchOrdersUI(ttk.Frame):
         self.tree_orders.pack(side="left", fill="both", expand=True)
         sb_orders.pack(side="right", fill="y")
 
-        self.tree_orders.tag_configure("busca_match", foreground="#0a58ca")
+        # Cor fixa (achado do usuário, 30/11/2026) ficava ruim de ler em
+        # temas escuros — ver _configure_theme_tags, que aplica a cor de
+        # destaque do tema atual e se reaplica sozinha quando o tema muda.
 
         self.tree_orders.bind("<<TreeviewSelect>>", self.on_select_order)
 
@@ -713,12 +716,27 @@ class PXSearchOrdersUI(ttk.Frame):
         self._build_duplicates_tab()
         self._build_panel_tab()
 
+        self._configure_theme_tags()
+        theme.on_theme_changed(lambda _key: self._configure_theme_tags())
+
         self.reload()
         self.reload_reconciliation()
         self.reload_metrics()
         self.reload_rework()
         self.reload_duplicates()
         self.reload_panel()
+
+    def _configure_theme_tags(self) -> None:
+        """Cor de destaque das linhas de Treeview (resultado de busca em
+        "Pesquisar", linha divergente em "Reconciliação") lida do tema
+        atual, nunca fixa — um azul fixo (achado do usuário, 30/11/2026:
+        "o que está em azul está bem ruim pra ler") ficava ilegível contra
+        o fundo escuro de temas como o padrão. Reaplicada sozinha quando o
+        tema muda (ver on_theme_changed no __init__), igual ao mesmo
+        padrão já usado em modules/operacao/ui.py:_configure_warn_tag."""
+        spec = theme.get_spec()
+        self.tree_orders.tag_configure("busca_match", foreground=spec.brand)
+        self.tree_reconciliation.tag_configure("divergente", foreground=spec.danger)
 
     # ------------------------
     # Actions
@@ -903,7 +921,8 @@ class PXSearchOrdersUI(ttk.Frame):
         self.tree_reconciliation.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=10)
         sb.pack(side="right", fill="y", padx=(0, 10), pady=10)
 
-        self.tree_reconciliation.tag_configure("divergente", foreground="#b00020")
+        # Cor fixa trocada pela de destaque/perigo do tema — ver
+        # _configure_theme_tags (mesmo motivo do tree_orders acima).
         self.tree_reconciliation.bind("<Button-3>", self._show_reconciliation_context_menu)
         self._reconciliation_rows: dict[str, dict] = {}
         self._reconciliation_all_rows: list = []

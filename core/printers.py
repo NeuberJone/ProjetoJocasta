@@ -41,6 +41,11 @@ class Printer:
     computer_name: str = ""
     jpg_output_dir: str = ""
     jpg_output_filename: str = ""
+    # Mesmo padrão de jpg_output_dir/jpg_output_filename, só que pra
+    # miniatura do rolo (ver core/roll_thumbnail.py) — pasta/nome fixo
+    # próprios, nunca reusa o caminho do JPG de comprovante.
+    thumb_output_dir: str = ""
+    thumb_output_filename: str = ""
     # Pasta onde esta impressora grava os logs .txt — quando cadastrada, a
     # Operação abre o diálogo de "Importar logs" já nessa pasta (em vez da
     # última pasta usada no Windows), bastando selecionar os arquivos.
@@ -80,6 +85,8 @@ def _coerce(d: dict) -> Printer:
         computer_name=str(d.get("computer_name", "") or ""),
         jpg_output_dir=str(d.get("jpg_output_dir", "") or ""),
         jpg_output_filename=str(d.get("jpg_output_filename", "") or ""),
+        thumb_output_dir=str(d.get("thumb_output_dir", "") or ""),
+        thumb_output_filename=str(d.get("thumb_output_filename", "") or ""),
         log_import_dir=str(d.get("log_import_dir", "") or ""),
         secondary_log_enabled=bool(d.get("secondary_log_enabled", False)),
         secondary_log_folder=str(d.get("secondary_log_folder", "") or ""),
@@ -111,7 +118,8 @@ def _validate_printers(raw: object, path: Path) -> None:
         field = f"[{index}]"
         require(isinstance(item, dict), path, field, "Esperado um objeto de impressora.")
         for name in ("key", "name", "display_name", "notes", "computer_name", "jpg_output_dir",
-                     "jpg_output_filename", "log_import_dir", "secondary_log_folder"):
+                     "jpg_output_filename", "thumb_output_dir", "thumb_output_filename",
+                     "log_import_dir", "secondary_log_folder"):
             if name in item:
                 require(isinstance(item[name], str), path, f"{field}.{name}", "Esperado texto.")
         if "speed_m_min" in item:
@@ -153,6 +161,8 @@ def add_or_update_printer(
     computer_name: str = "",
     jpg_output_dir: str = "",
     jpg_output_filename: str = "",
+    thumb_output_dir: str = "",
+    thumb_output_filename: str = "",
     log_import_dir: str = "",
     secondary_log_enabled: bool = False,
     secondary_log_folder: str = "",
@@ -167,6 +177,8 @@ def add_or_update_printer(
     computer_name = (computer_name or "").strip()
     jpg_output_dir = (jpg_output_dir or "").strip()
     jpg_output_filename = (jpg_output_filename or "").strip()
+    thumb_output_dir = (thumb_output_dir or "").strip()
+    thumb_output_filename = (thumb_output_filename or "").strip()
     log_import_dir = (log_import_dir or "").strip()
     secondary_log_folder = (secondary_log_folder or "").strip()
     if not name:
@@ -188,6 +200,7 @@ def add_or_update_printer(
                     key=pr.key, name=name, display_name=display_name,
                     speed_m_min=speed_m_min, notes=notes, computer_name=computer_name,
                     jpg_output_dir=jpg_output_dir, jpg_output_filename=jpg_output_filename,
+                    thumb_output_dir=thumb_output_dir, thumb_output_filename=thumb_output_filename,
                     log_import_dir=log_import_dir,
                     secondary_log_enabled=secondary_log_enabled,
                     secondary_log_folder=secondary_log_folder,
@@ -209,6 +222,7 @@ def add_or_update_printer(
         key=new_key, name=name, display_name=display_name,
         speed_m_min=speed_m_min, notes=notes, computer_name=computer_name,
         jpg_output_dir=jpg_output_dir, jpg_output_filename=jpg_output_filename,
+        thumb_output_dir=thumb_output_dir, thumb_output_filename=thumb_output_filename,
         log_import_dir=log_import_dir,
         secondary_log_enabled=secondary_log_enabled,
         secondary_log_folder=secondary_log_folder,

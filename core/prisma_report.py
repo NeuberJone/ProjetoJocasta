@@ -43,7 +43,12 @@ _CARD_BG = (0.96, 0.97, 0.98)
 _CARD_BORDER = (0.88, 0.91, 0.93)
 _SPACE_BG = (1.0, 0.96, 0.90)
 _SPACE_BORDER = (0.95, 0.88, 0.76)
-_SPACE_TEXT = (0.59, 0.40, 0.04)
+# Vermelho (pedido do usuário, 23/11/2026) — mesmo tom já usado em
+# modules/operacao/exporters.py:_pdf_draw_header pro aviso de "ROLO DE
+# TESTE", reaproveitado aqui pra espaços e observações, nunca um vermelho
+# novo e ligeiramente diferente pro mesmo tipo de destaque.
+_SPACE_TEXT = (0.75, 0.0, 0.0)
+_OBSERVACAO_TEXT = (0.75, 0.0, 0.0)
 _REPLACEMENT_TEXT = (0.03, 0.48, 0.41)
 _TABLE_HEAD_BG = (0.95, 0.96, 0.97)
 _ROW_ALT_BG = (0.98, 0.99, 1.0)
@@ -93,6 +98,7 @@ class PrismaReportData:
     prints_count: int
     pedidos_count: int
     fabrics_count: int
+    tipos_label: str = ""
     normal_pedidos_count: int = 0
     reposicao_files_count: int = 0
     reposicao_operator_label: str = ""
@@ -214,6 +220,16 @@ def _draw_main_header(c, page_w: float, top_y: float, data: PrismaReportData) ->
     c.setFont("Helvetica", 9)
     c.drawString(PAGE_MARGIN, y - 14, "Relatório de impressão")
     y -= 14
+
+    # Tipos de impressão distintos no rolo (pedido do usuário, 23/11/2026;
+    # ver modules/operacao/exporters.py:_tipos_label) — mesma informação do
+    # Clássico, aqui abaixo do subtítulo pra não disputar espaço com o selo
+    # à direita. Só ocupa espaço quando há algo a mostrar.
+    if data.tipos_label:
+        c.setFillColorRGB(*_INK)
+        c.setFont("Helvetica-Bold", 9)
+        c.drawString(PAGE_MARGIN, y - 13, data.tipos_label)
+        y -= 13
 
     pill_label = "ROLO DE TESTE" if data.is_test_roll else "ROLO FECHADO"
     pill_w = pdfmetrics.stringWidth(pill_label, "Helvetica-Bold", 8) + 16 if pdfmetrics else 90
@@ -469,7 +485,7 @@ def _draw_detail_rows(c, page_w: float, page_h: float, y: float, data: PrismaRep
             c.setFillColorRGB(*_MUTED)
             yy = _draw_wrapped(c, x, yy - 1, vendor_lines, font, fs_small, line_h_small)
         if obs_lines:
-            c.setFillColorRGB(0.49, 0.37, 0.13)
+            c.setFillColorRGB(*_OBSERVACAO_TEXT)
             yy = _draw_wrapped(c, x, yy - 1, obs_lines, font_italic, fs_small, line_h_small)
 
         # Tecido desenhado como "tag" (pílula com fundo), igual ao

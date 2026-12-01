@@ -1,0 +1,147 @@
+603 INFO: PyInstaller: 6.16.0, contrib hooks: 2025.8
+604 INFO: Python: 3.13.7
+625 INFO: Platform: Windows-11-10.0.26200-SP0
+625 INFO: Python environment: C:\Users\PC_Ryzen\AppData\Local\Programs\Python\Python313
+3929 INFO: TclTkInfo: initializing cached Tcl/Tk info...
+4580 INFO: Module search paths (PYTHONPATH):
+['C:\\Projetos\\ProjetoJocasta',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\python313.zip',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\DLLs',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\win32',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\win32\\lib',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\Pythonwin',
+ 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\setuptools\\_vendor',
+ 'C:\\Projetos\\ProjetoJocasta',
+ 'C:\\Projetos\\ProjetoJocasta']
+5628 INFO: Appending 'binaries' from .spec
+5629 INFO: Appending 'datas' from .spec
+5635 INFO: checking Analysis
+5683 INFO: Building because C:\Projetos\ProjetoJocasta\CHANGELOG.md changed
+5683 INFO: Looking for Python shared library...
+5683 INFO: Using Python shared library: C:\Users\PC_Ryzen\AppData\Local\Programs\Python\Python313\python313.dll
+5683 INFO: Running Analysis Analysis-00.toc
+5683 INFO: Target bytecode optimization level: 0
+5684 INFO: Initializing module dependency graph...
+5684 INFO: Initializing module graph hook caches...
+5765 INFO: Analyzing modules for base_library.zip ...
+7487 INFO: Processing standard module hook 'hook-heapq.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+7640 INFO: Processing standard module hook 'hook-encodings.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+9811 INFO: Processing standard module hook 'hook-pickle.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+12423 INFO: Caching module dependency graph...
+12462 INFO: Analyzing C:\Projetos\ProjetoJocasta\Nexor.py
+12537 INFO: Processing pre-find-module-path hook 'hook-tkinter.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+12673 INFO: Processing standard module hook 'hook-_tkinter.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+12933 INFO: Processing standard module hook 'hook-platform.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+12987 INFO: Processing standard module hook 'hook-_ctypes.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+14126 INFO: Processing standard module hook 'hook-tkinterdnd2.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+14498 INFO: Processing standard module hook 'hook-difflib.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+14799 INFO: Processing standard module hook 'hook-sqlite3.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+19803 INFO: Processing standard module hook 'hook-sysconfig.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+20472 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+20589 INFO: Processing standard module hook 'hook-xml.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+23858 INFO: Processing standard module hook 'hook-lxml.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+24337 INFO: Processing standard module hook 'hook-lxml.etree.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+24349 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+25892 INFO: Processing standard module hook 'hook-PIL.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+26004 INFO: Processing standard module hook 'hook-PIL.Image.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+26448 INFO: Processing standard module hook 'hook-numpy.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+28926 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+28928 INFO: SetuptoolsInfo: initializing cached setuptools info...
+33168 INFO: Processing standard module hook 'hook-charset_normalizer.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+33668 INFO: Processing standard module hook 'hook-xml.dom.domreg.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+34229 INFO: Processing standard module hook 'hook-PIL.ImageFilter.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+35033 INFO: Processing standard module hook 'hook-pandas.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+37677 INFO: Processing standard module hook 'hook-zoneinfo.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+39799 INFO: Processing standard module hook 'hook-pandas.io.formats.style.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+43011 INFO: Processing standard module hook 'hook-pandas.plotting.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+43934 INFO: Processing standard module hook 'hook-dateutil.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+44356 INFO: Processing pre-safe-import-module hook 'hook-six.moves.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+45790 INFO: Processing standard module hook 'hook-openpyxl.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+49173 INFO: Processing standard module hook 'hook-pandas.io.clipboard.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+49967 INFO: Processing standard module hook 'hook-pytest.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+50364 INFO: Processing standard module hook 'hook-pygments.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+52084 INFO: Processing standard module hook 'hook-py.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+52511 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+52924 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+52925 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.tomli'!
+52939 INFO: Processing standard module hook 'hook-setuptools.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+52978 INFO: Processing pre-safe-import-module hook 'hook-distutils.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+53045 INFO: Processing pre-safe-import-module hook 'hook-jaraco.functools.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+53046 INFO: Setuptools: 'jaraco.functools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco.functools'!
+53063 INFO: Processing pre-safe-import-module hook 'hook-more_itertools.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+53064 INFO: Setuptools: 'more_itertools' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.more_itertools'!
+53693 INFO: Processing pre-safe-import-module hook 'hook-jaraco.text.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+53694 INFO: Setuptools: 'jaraco.text' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco.text'!
+53715 INFO: Processing standard module hook 'hook-setuptools._vendor.jaraco.text.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+53717 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+53719 INFO: Processing pre-safe-import-module hook 'hook-jaraco.context.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+53719 INFO: Setuptools: 'jaraco.context' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.jaraco.context'!
+53742 INFO: Processing pre-safe-import-module hook 'hook-backports.tarfile.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+53743 INFO: Setuptools: 'backports.tarfile' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.backports.tarfile'!
+53858 INFO: Processing standard module hook 'hook-backports.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+54026 INFO: Processing pre-safe-import-module hook 'hook-importlib_metadata.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+54027 INFO: Setuptools: 'importlib_metadata' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.importlib_metadata'!
+54062 INFO: Processing standard module hook 'hook-setuptools._vendor.importlib_metadata.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+54065 INFO: Processing pre-safe-import-module hook 'hook-zipp.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+54065 INFO: Setuptools: 'zipp' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.zipp'!
+55229 INFO: Processing pre-safe-import-module hook 'hook-wheel.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+56687 INFO: Processing standard module hook 'hook-pkg_resources.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+57146 INFO: Processing pre-safe-import-module hook 'hook-platformdirs.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+57148 INFO: Setuptools: 'platformdirs' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.platformdirs'!
+58195 INFO: Processing standard module hook 'hook-reportlab.pdfbase._fontdata.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+58817 INFO: Processing standard module hook 'hook-reportlab.lib.utils.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+61795 INFO: Analyzing hidden import 'tkinter.__main__'
+61802 INFO: Analyzing hidden import 'tkinter.colorchooser'
+61809 INFO: Analyzing hidden import 'tkinter.dnd'
+61825 INFO: Analyzing hidden import 'tkinter.font'
+61838 INFO: Analyzing hidden import 'tkinter.scrolledtext'
+61846 INFO: Analyzing hidden import 'modules.planejador'
+62091 INFO: Analyzing hidden import 'modules.registros'
+62307 INFO: Analyzing hidden import 'modules.manual'
+62328 INFO: Processing module hooks (post-graph stage)...
+62743 INFO: Processing standard module hook 'hook-lxml.isoschematron.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+62966 INFO: Processing standard module hook 'hook-jinja2.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+64020 INFO: Processing standard module hook 'hook-PIL.SpiderImagePlugin.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+68982 INFO: Processing standard module hook 'hook-_tkinter.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks'
+68983 INFO: Processing standard module hook 'hook-lxml.objectify.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+68984 INFO: Processing standard module hook 'hook-tzdata.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+69698 INFO: Performing binary vs. data reclassification (1637 entries)
+75950 INFO: Looking for ctypes DLLs
+76020 INFO: Analyzing run-time hooks ...
+76030 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+76040 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+76050 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+76058 INFO: Including run-time hook 'pyi_rth_setuptools.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+76066 INFO: Including run-time hook 'pyi_rth_pkgres.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+76076 INFO: Including run-time hook 'pyi_rth__tkinter.py' from 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+76151 INFO: Creating base_library.zip...
+76187 INFO: Looking for dynamic libraries
+C:\Users\PC_Ryzen\AppData\Local\Programs\Python\Python313\Lib\site-packages\PyInstaller\building\build_main.py:227: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  __import__(package)
+78735 INFO: Extra DLL search directories (AddDllDirectory): ['C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\pandas.libs', 'C:\\Users\\PC_Ryzen\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\numpy.libs']
+78735 INFO: Extra DLL search directories (PATH): []
+80336 INFO: Warnings written to C:\Projetos\ProjetoJocasta\build\Nexor\warn-Nexor.txt
+80532 INFO: Graph cross-reference written to C:\Projetos\ProjetoJocasta\build\Nexor\xref-Nexor.html
+80750 INFO: checking PYZ
+80814 INFO: Building because C:\Projetos\ProjetoJocasta\core\roll_thumbnail.py changed
+80814 INFO: Building PYZ (ZlibArchive) C:\Projetos\ProjetoJocasta\build\Nexor\PYZ-00.pyz
+82932 INFO: Building PYZ (ZlibArchive) C:\Projetos\ProjetoJocasta\build\Nexor\PYZ-00.pyz completed successfully.
+83027 INFO: checking PKG
+83052 INFO: Building because name changed
+83052 INFO: Building PKG (CArchive) Nexor-1.6.74.pkg
+94406 INFO: Building PKG (CArchive) Nexor-1.6.74.pkg completed successfully.
+94438 INFO: Bootloader C:\Users\PC_Ryzen\AppData\Local\Programs\Python\Python313\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
+94438 INFO: checking EXE
+94466 INFO: Rebuilding EXE-00.toc because Nexor-1.6.74.exe missing
+94466 INFO: Building EXE from EXE-00.toc
+94467 INFO: Copying bootloader EXE to C:\Projetos\ProjetoJocasta\dist\Nexor-1.6.74.exe
+94554 INFO: Copying icon to EXE
+94607 INFO: Copying 0 resources to EXE
+94607 INFO: Embedding manifest in EXE
+94654 INFO: Appending PKG archive to EXE
+94907 INFO: Fixing EXE headers
+95734 INFO: Building EXE from EXE-00.toc completed successfully.
+95783 INFO: Build complete! The results are available in: C:\Projetos\ProjetoJocasta\dist

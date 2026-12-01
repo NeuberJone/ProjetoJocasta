@@ -8,7 +8,7 @@ import traceback
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
@@ -38,6 +38,7 @@ from core.migrate import migrate_legacy_path
 from core.pdf_text import wrap_pdf_text as _pdf_wrap_text
 from core.logging_config import get_logger, log_exception
 from core.roll_naming import build_roll_name
+from core.roll_thumbnail import ThumbnailItem, render_roll_thumbnail_to_file, resolve_artwork_path
 from core.paths import pdf_rolls_dir, print_jpg_dir, temp_module_dir
 from core.printlogs_db import (
     OrderRow,
@@ -49,7 +50,11 @@ from core.printlogs_db import (
 from core.version import APP_VERSION
 from core.ui import card, dialog_header, page_heading
 from modules.operacao.exporters import mirror_and_normal_to_jpg_scaled, pdf_all_pages_to_jpg_scaled
-from modules.operacao.parser import pedido_from_document
+from modules.operacao.parser import (
+    pedido_from_document,
+    resolve_thumbnail_output_path,
+    resolve_thumbnail_target_cm,
+)
 from modules.configuracoes import load_planner_cfg
 from modules.planejador_queue import (
     RollLimitConfig,
@@ -251,6 +256,36 @@ def job_from_known_length(
         length_m=length_m,
         observacao=observacao,
     )
+
+
+def build_planejador_thumbnail_items(
+    jobs: Sequence["Job"], rodar_root: str, fallback_date: datetime,
+) -> List[ThumbnailItem]:
+    """Monta a lista de itens pra miniatura do rolo (ver
+    core/roll_thumbnail.py) a partir dos Jobs do Planejador, na ordem
+    física da fila (``rows``, antes de `_group_by_roll` — a mesma ordem
+    já usada pro JPG espelhado, que também cobre a fila inteira, não um
+    rolo por vez).
+
+    Usa a imagem já em memória (`Job.path`) quando ela existe de verdade
+    no disco (exportação nova); ao reabrir um rolo já salvo (`path`
+    ausente — comentário de `job_from_known_length` — ou apagado do
+    disco desde então), cai pro mesmo mecanismo de busca da Operação
+    (`core.roll_thumbnail.resolve_artwork_path`), usando `fallback_date`
+    (a data desta exportação) como aproximação — o Planejador não guarda
+    uma data por item nem distingue Pedido/Reposição, então `tipo=""`
+    tenta as duas pastas (ver docstring de `resolve_artwork_path`)."""
+    out: List[ThumbnailItem] = []
+    for job in jobs:
+        if job.is_gap:
+            out.append(ThumbnailItem(label=job.name, length_m=job.length_m, artwork_path=None, is_gap=True))
+            continue
+
+        artwork_path = job.path if (job.path is not None and job.path.is_file()) else None
+        if artwork_path is None:
+            artwork_path = resolve_artwork_path(rodar_root, job.name, fallback_date, "")
+        out.append(ThumbnailItem(label=job.name, length_m=job.length_m, artwork_path=artwork_path))
+    return out
 
 
 # -----------------------------
@@ -772,6 +807,8 @@ def build_ui(parent: tk.Widget, *, preload: Optional[dict] = None):
     var_report_mode = tk.StringVar(value=export_cfg.get("report_mode_default", "full"))
     var_jpg_mode = tk.StringVar(value=export_cfg.get("mirror_jpg_width_mode", "17"))
     var_jpg_custom = tk.StringVar(value=str(export_cfg.get("mirror_jpg_width_cm_custom", 17.0)))
+    var_thumb_jpg_mode = tk.StringVar(value=export_cfg.get("thumb_jpg_width_mode", "17"))
+    var_thumb_jpg_custom = tk.StringVar(value=str(export_cfg.get("thumb_jpg_width_cm_custom", 17.0)))
 
     fabric_options = sorted(set(list(fabrics_map.keys()) + ["Outro"]))
     var_fabric_pick = tk.StringVar(value="Dryfit" if "Dryfit" in fabric_options else fabric_options[0])
@@ -1822,6 +1859,8 @@ def build_ui(parent: tk.Widget, *, preload: Optional[dict] = None):
                 "report_mode": var_report_mode.get(),
                 "jpg_mode": var_jpg_mode.get(),
                 "jpg_custom": var_jpg_custom.get(),
+                "thumb_jpg_mode": var_thumb_jpg_mode.get(),
+                "thumb_jpg_custom": var_thumb_jpg_custom.get(),
                 "auto_fabric_order": bool(var_auto_fabric_order.get()),
                 "manual_fabric_order": list(manual_fabric_order),
                 "use_scraps": bool(var_use_scraps.get()),
@@ -1880,6 +1919,10 @@ def build_ui(parent: tk.Widget, *, preload: Optional[dict] = None):
             var_jpg_mode.set(str(cfg["jpg_mode"]))
         if "jpg_custom" in cfg:
             var_jpg_custom.set(str(cfg["jpg_custom"]))
+        if "thumb_jpg_mode" in cfg:
+            var_thumb_jpg_mode.set(str(cfg["thumb_jpg_mode"]))
+        if "thumb_jpg_custom" in cfg:
+            var_thumb_jpg_custom.set(str(cfg["thumb_jpg_custom"]))
         if "auto_fabric_order" in cfg:
             var_auto_fabric_order.set(bool(cfg["auto_fabric_order"]))
         if "manual_fabric_order" in cfg:
@@ -2691,6 +2734,9 @@ def build_ui(parent: tk.Widget, *, preload: Optional[dict] = None):
             raise ValueError("Use entre 8 cm e 40 cm.")
         return value
 
+    def _get_thumbnail_target_cm() -> float:
+        return resolve_thumbnail_target_cm(var_thumb_jpg_mode.get(), var_thumb_jpg_custom.get())
+
     def _resolve_mirror_jpg_path(out_jpg_dir: Path, base_name: str, machine: str) -> Path:
         pr = find_printer_by_display_name(machine)
         if pr and pr.jpg_output_dir.strip():
@@ -2951,6 +2997,26 @@ def build_ui(parent: tk.Widget, *, preload: Optional[dict] = None):
             )
             return
 
+        # Miniatura visual do rolo (pedido do usuário, 22/11/2026): ver
+        # core/roll_thumbnail.py. Isolado no próprio try, depois da
+        # persistência no banco já ter tido sucesso acima — uma falha
+        # aqui nunca pode fazer o fechamento do rolo parecer que falhou.
+        # Cobre a fila inteira de uma vez (`rows`, antes de agrupar por
+        # rolo) — mesma granularidade do JPG espelhado, que também cobre
+        # a exportação inteira, não um rolo por vez. "artwork_rodar_dir"
+        # vazio (padrão) desativa a miniatura sem gerar erro nenhum.
+        try:
+            rodar_root = str(load_export_cfg().get("artwork_rodar_dir", "") or "")
+            if rodar_root.strip():
+                items = build_planejador_thumbnail_items(rows, rodar_root, dt)
+                thumb_output_path = resolve_thumbnail_output_path(machine, out_jpg_dir, base_name)
+                render_roll_thumbnail_to_file(
+                    items, thumb_output_path,
+                    target_width_cm=_get_thumbnail_target_cm(), dpi=dpi, quality=95, rotation=rotation,
+                )
+        except Exception as e:
+            log_exception(_logger, "Roll thumbnail generation failed", e)
+
         if which == "both":
             messagebox.showinfo(
                 "Exportado",
@@ -3030,6 +3096,8 @@ def build_ui(parent: tk.Widget, *, preload: Optional[dict] = None):
         var_report_mode.set(export_cfg.get("report_mode_default", "full"))
         var_jpg_mode.set(export_cfg.get("mirror_jpg_width_mode", "17"))
         var_jpg_custom.set(str(export_cfg.get("mirror_jpg_width_cm_custom", 17.0)))
+        var_thumb_jpg_mode.set(export_cfg.get("thumb_jpg_width_mode", "17"))
+        var_thumb_jpg_custom.set(str(export_cfg.get("thumb_jpg_width_cm_custom", 17.0)))
         if var_mode.get() != str(mcfg.get("mode", "tecido")):
             var_mode.set(str(mcfg.get("mode", "tecido")))  # o trace já regera a fila
         else:

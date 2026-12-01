@@ -4,6 +4,7 @@ import re
 from typing import Dict, Iterable, List, Optional
 
 from core.fabrics import known_fabric_names_with_aliases
+from core.sizes import known_size_names
 from core.print_pattern import (
     MATCH_MODE_CONTAINS,
     MATCH_MODE_START,
@@ -12,6 +13,7 @@ from core.print_pattern import (
     new_rule_id,
     resolve_pattern,
     rule_uses_fabric,
+    rule_uses_size,
     strip_extension,
 )
 
@@ -92,8 +94,23 @@ def _ensure_fabric_names(
     return None
 
 
-def _rule_matches(rule: dict, doc: str, fabric_names: Optional[Dict[str, List[str]]]) -> bool:
-    pattern = resolve_pattern(rule, fabric_names=fabric_names)
+def _ensure_size_names(
+    rules: List[dict], size_names: Optional[List[str]]
+) -> Optional[List[str]]:
+    if size_names is not None:
+        return size_names
+    if any(rule_uses_size(r.get("components")) for r in rules):
+        return known_size_names()
+    return None
+
+
+def _rule_matches(
+    rule: dict,
+    doc: str,
+    fabric_names: Optional[Dict[str, List[str]]],
+    size_names: Optional[List[str]] = None,
+) -> bool:
+    pattern = resolve_pattern(rule, fabric_names=fabric_names, size_names=size_names)
     if not pattern:
         return False
     mode = rule.get("match_mode", MATCH_MODE_START)
@@ -110,6 +127,7 @@ def classify_document(
     rules: Optional[Iterable[dict]],
     *,
     fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
 ) -> str:
     """Classifica o documento pela primeira regra (nome + padrão/regex) que
     combinar — ordem importa. Sem nenhuma regra correspondente, cai em
@@ -117,15 +135,17 @@ def classify_document(
     com um subtipo (Teste, Terceirizado, ...) depois.
 
     A extensão do arquivo (ex.: '.jpeg') é removida antes de comparar —
-    a classificação é sempre sobre o nome lógico do arquivo. Regras com
-    um bloco "Tecido" na estrutura visual são recompiladas a cada chamada
-    contra o cadastro de tecidos atual (`fabric_names`, ou o cadastro vivo se
-    omitido), então nunca ficam "congeladas" com uma lista antiga."""
+    a classificação é sempre sobre o nome lógico do arquivo. Regras com um
+    bloco "Tecido" ou "Tamanho + tipo de peça" na estrutura visual são
+    recompiladas a cada chamada contra os cadastros atuais (`fabric_names`/
+    `size_names`, ou os cadastros vivos se omitidos), então nunca ficam
+    "congeladas" com uma lista antiga."""
     doc = strip_extension(document or "").strip()
     normalized = normalize_rules(rules)
     fabric_names = _ensure_fabric_names(normalized, fabric_names)
+    size_names = _ensure_size_names(normalized, size_names)
     for rule in normalized:
-        if rule.get("active", True) and _rule_matches(rule, doc, fabric_names):
+        if rule.get("active", True) and _rule_matches(rule, doc, fabric_names, size_names):
             return rule["name"]
     return FALLBACK_TYPE
 
@@ -135,6 +155,7 @@ def matching_rules(
     rules: Optional[Iterable[dict]],
     *,
     fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
 ) -> List[dict]:
     """Todas as regras ativas (na ordem de prioridade) cujo padrão combina
     com `document` — não só a vencedora. Usado pelo testador de regra (pra
@@ -142,7 +163,11 @@ def matching_rules(
     doc = strip_extension(document or "").strip()
     normalized = normalize_rules(rules)
     fabric_names = _ensure_fabric_names(normalized, fabric_names)
-    return [r for r in normalized if r.get("active", True) and _rule_matches(r, doc, fabric_names)]
+    size_names = _ensure_size_names(normalized, size_names)
+    return [
+        r for r in normalized
+        if r.get("active", True) and _rule_matches(r, doc, fabric_names, size_names)
+    ]
 
 
 def classify_with_detail(
@@ -150,11 +175,12 @@ def classify_with_detail(
     rules: Optional[Iterable[dict]],
     *,
     fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
 ) -> dict:
     """Como `classify_document`, mas também informa a regra vencedora e
     quais outras regras também combinariam (relevante porque a ordem decide
     quem vence)."""
-    hits = matching_rules(document, rules, fabric_names=fabric_names)
+    hits = matching_rules(document, rules, fabric_names=fabric_names, size_names=size_names)
     return {
         "type": hits[0]["name"] if hits else FALLBACK_TYPE,
         "winner": hits[0] if hits else None,
@@ -167,6 +193,7 @@ def detect_conflicts(
     other_rules: Optional[Iterable[dict]],
     *,
     fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
 ) -> Dict[str, List[str]]:
     """Para cada exemplo informado, quais das OUTRAS regras (não a que está
     sendo criada/editada) também combinam com ele — {exemplo: [nomes das
@@ -174,6 +201,7 @@ def detect_conflicts(
     de salvar."""
     normalized_others = normalize_rules(other_rules)
     fabric_names = _ensure_fabric_names(normalized_others, fabric_names)
+    size_names = _ensure_size_names(normalized_others, size_names)
     out: Dict[str, List[str]] = {}
     for ex in examples or []:
         ex = (ex or "").strip()
@@ -183,7 +211,7 @@ def detect_conflicts(
         hits = [
             r["name"]
             for r in normalized_others
-            if r.get("active", True) and _rule_matches(r, doc, fabric_names)
+            if r.get("active", True) and _rule_matches(r, doc, fabric_names, size_names)
         ]
         if hits:
             out[ex] = hits

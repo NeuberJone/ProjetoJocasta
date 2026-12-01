@@ -187,6 +187,19 @@ class RenderPrismaReportBodyTests(unittest.TestCase):
         self.assertNotIn(long_fabric, text)
         self.assertIn("…", text)
 
+    def test_tipos_label_rendered_in_header_when_set(self):
+        """Paridade com o Clássico (pedido do usuário, 23/11/2026) — ver
+        modules/operacao/exporters.py:_tipos_label."""
+        data = _sample_data("full")
+        data.tipos_label = "PEDIDO - REPOSIÇÃO"
+        text, _ = _render_to_text(data)
+        self.assertIn("PEDIDO - REPOSIÇÃO", text)
+
+    def test_tipos_label_absent_when_empty(self):
+        data = _sample_data("full")  # tipos_label default ""
+        text, _ = _render_to_text(data)
+        self.assertNotIn("PEDIDO - REPOSIÇÃO", text)
+
 
 class BuildPrismaReportDataTests(unittest.TestCase):
     """Testa o adaptador Operação -> PrismaReportData isoladamente (sem
@@ -286,6 +299,24 @@ class BuildPrismaReportDataTests(unittest.TestCase):
         data = _build_prisma_report_data("M1-0001", "M1", "full", blocks, [], "")
         self.assertEqual(data.reposicao_files_count, 2)
         self.assertEqual(data.reposicao_operator_label, "")  # mais de um operador — não escolhe um
+
+    def test_tipos_label_matches_classic_header(self):
+        """Mesmo rótulo do Clássico (ver modules/operacao/exporters.py:
+        _tipos_label), pedido do usuário (23/11/2026) pra manter paridade
+        entre os dois estilos de comprovante."""
+        jobs = self._jobs()
+        blocks = [Block(fabric=j.fabric, machine="M1", Jobs=[j]) for j in jobs]
+        pedidos = [
+            PedidoSummary(pedido="Cliente A", total_m=5.0, job_count=1, newest_end=jobs[0].end_time, tipo="Pedido"),
+            PedidoSummary(pedido="N1 - Cliente A", total_m=2.0, job_count=1, newest_end=jobs[2].end_time, tipo="Reposição"),
+            PedidoSummary(pedido="Cliente B", total_m=3.0, job_count=1, newest_end=jobs[3].end_time, tipo="Pedido"),
+        ]
+        data = _build_prisma_report_data("M1-0001", "M1", "full", blocks, pedidos, "Mimaki TS55-1800")
+        self.assertEqual(data.tipos_label, "PEDIDO - REPOSIÇÃO")
+
+    def test_tipos_label_empty_without_pedidos(self):
+        data = _build_prisma_report_data("M1-0001", "M1", "full", [], [], "")
+        self.assertEqual(data.tipos_label, "")
 
     def test_printer_name_combines_with_machine_code(self):
         data = _build_prisma_report_data("M1-0001", "M1", "full", [], [], "Mimaki TS55-1800")
@@ -702,6 +733,12 @@ class OnExportAutoResolvesVendorTests(unittest.TestCase):
                 stack.enter_context(patch("modules.operacao.ui.load_export_cfg", return_value=export_cfg))
                 stack.enter_context(patch("modules.operacao.ui.find_printer_by_display_name", return_value=printer))
                 stack.enter_context(patch("modules.operacao.ui.export_pdf", side_effect=_fake_export_pdf))
+                # Comprovante mobile (26/11/2026) também é gerado na
+                # exportação "normal" — sem mockar, _render_body tentaria
+                # ler atributos reais (fabric, is_gap...) do Block fake
+                # (object()) usado neste teste e quebraria.
+                stack.enter_context(patch("modules.operacao.ui.export_pdf_continuous", side_effect=
+                    lambda path, *args, **kwargs: Path(path).write_bytes(b"mobile pdf")))
                 stack.enter_context(patch("modules.operacao.ui.save_export_transactional", return_value=(42, True)))
                 apply_mock = stack.enter_context(patch("modules.operacao.ui.apply_session_decisions"))
                 stack.enter_context(patch("modules.operacao.ui.messagebox.showinfo"))
@@ -732,6 +769,8 @@ class OnExportAutoResolvesVendorTests(unittest.TestCase):
                 stack.enter_context(patch("modules.operacao.ui.load_export_cfg", return_value=export_cfg))
                 stack.enter_context(patch("modules.operacao.ui.find_printer_by_display_name", return_value=printer))
                 stack.enter_context(patch("modules.operacao.ui.export_pdf", side_effect=_fake_export_pdf))
+                stack.enter_context(patch("modules.operacao.ui.export_pdf_continuous", side_effect=
+                    lambda path, *args, **kwargs: Path(path).write_bytes(b"mobile pdf")))
                 stack.enter_context(patch("modules.operacao.ui.save_export_transactional", return_value=(42, True)))
                 stack.enter_context(
                     patch("modules.operacao.ui.apply_session_decisions", side_effect=RuntimeError("índice indisponível"))

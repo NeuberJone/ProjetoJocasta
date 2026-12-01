@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from core.fabrics import known_fabric_names_with_aliases
+from core.sizes import known_size_names
 
 # ---------------------------------------------------------------------------
 # Tipos de bloco (componentes)
@@ -37,6 +38,12 @@ KIND_NUMBER_LETTERS = "numero_letras"
 KIND_FABRIC = "tecido"
 KIND_SEPARATOR = "separador"
 KIND_OPTIONAL = "opcional"
+# Pedido "peça a peça" (ver core/sizes.py): "<nome do pedido> - <tamanho>
+# <tipo> [X<quantidade>]", ex. "7 Encontro com Primos - G REG X50". O
+# espaço entre tamanho/tipo/quantidade NUNCA é um separador estrutural (ver
+# core/print_pattern_analyzer.py:_SEP_RUN — só "-"/"/"/"_" separam blocos),
+# então esse trecho inteiro é um bloco composto só, não três blocos.
+KIND_SIZE_PIECE = "tamanho_peca"
 
 # Ordem usada nos seletores da UI.
 ALL_KINDS: List[str] = [
@@ -48,6 +55,7 @@ ALL_KINDS: List[str] = [
     KIND_LETTERS_NUMBER,
     KIND_NUMBER_LETTERS,
     KIND_FABRIC,
+    KIND_SIZE_PIECE,
     KIND_OPTIONAL,
     KIND_SEPARATOR,
 ]
@@ -61,9 +69,16 @@ KIND_LABELS: Dict[str, str] = {
     KIND_LETTERS_NUMBER: "Letras + número",
     KIND_NUMBER_LETTERS: "Número + letras",
     KIND_FABRIC: "Tecido cadastrado",
+    KIND_SIZE_PIECE: "Tamanho + tipo de peça (peça a peça)",
     KIND_SEPARATOR: "Separador",
     KIND_OPTIONAL: "Opcional",
 }
+
+# Códigos de tipo de peça reconhecidos no bloco "Tamanho + tipo de peça"
+# (pedido do usuário, 24/11/2026) — lista fechada, diferente do cadastro de
+# tamanhos (core/sizes.py): tipos de peça são estáveis (categorias do
+# negócio), tamanhos variam por cliente/coleção.
+PIECE_TYPE_CODES: List[str] = ["REG", "CAM", "CAL", "SHO", "COL", "MNG"]
 
 # Blocos de conteúdo (tudo que não é separador) — usados pelo analisador.
 CONTENT_KINDS: List[str] = [k for k in ALL_KINDS if k != KIND_SEPARATOR]
@@ -164,18 +179,29 @@ def components_to_list(components: List[Component]) -> List[dict]:
     return [c.to_dict() for c in components]
 
 
-def rule_uses_fabric(components: Optional[List[dict]]) -> bool:
-    """True se algum bloco (direto ou dentro de um 'opcional') é do tipo Tecido —
-    usado para decidir se vale a pena consultar o cadastro de tecidos."""
+def _rule_uses_kind(components: Optional[List[dict]], kind: str) -> bool:
     for raw in (components or []):
         if not isinstance(raw, dict):
             continue
-        if raw.get("kind") == KIND_FABRIC:
+        if raw.get("kind") == kind:
             return True
         inner = raw.get("inner")
-        if isinstance(inner, dict) and inner.get("kind") == KIND_FABRIC:
+        if isinstance(inner, dict) and inner.get("kind") == kind:
             return True
     return False
+
+
+def rule_uses_fabric(components: Optional[List[dict]]) -> bool:
+    """True se algum bloco (direto ou dentro de um 'opcional') é do tipo Tecido —
+    usado para decidir se vale a pena consultar o cadastro de tecidos."""
+    return _rule_uses_kind(components, KIND_FABRIC)
+
+
+def rule_uses_size(components: Optional[List[dict]]) -> bool:
+    """True se algum bloco (direto ou dentro de um 'opcional') é do tipo
+    "Tamanho + tipo de peça" — usado para decidir se vale a pena consultar o
+    cadastro de tamanhos (core/sizes.py)."""
+    return _rule_uses_kind(components, KIND_SIZE_PIECE)
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +221,25 @@ def _compile_fabric_fragment(fabric_names: Optional[Dict[str, List[str]]]) -> st
     return "(?:" + "|".join(re.escape(a) for a in uniq) + ")"
 
 
-def compile_component(comp: Component, *, fabric_names: Optional[Dict[str, List[str]]] = None) -> str:
+def _compile_size_piece_fragment(size_names: Optional[List[str]]) -> str:
+    names = size_names if size_names is not None else known_size_names()
+    uniq = sorted({s.strip() for s in names if s and s.strip()}, key=len, reverse=True)
+    if not uniq:
+        # Sem nenhum tamanho cadastrado (core/sizes.py): cai para texto
+        # genérico, mesma limitação conhecida já aceita em _compile_fabric_fragment.
+        size_fragment = r"[A-Za-zÀ-ÿ0-9]+"
+    else:
+        size_fragment = "(?:" + "|".join(re.escape(s) for s in uniq) + ")"
+    type_fragment = "(?:" + "|".join(re.escape(t) for t in PIECE_TYPE_CODES) + ")"
+    return rf"{size_fragment}\s+{type_fragment}(?:\s*X\s*\d+)?"
+
+
+def compile_component(
+    comp: Component,
+    *,
+    fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
+) -> str:
     kind = comp.kind
     if kind == KIND_FIXED:
         return re.escape((comp.value or "").strip())
@@ -216,18 +260,26 @@ def compile_component(comp: Component, *, fabric_names: Optional[Dict[str, List[
         return r"\d+\s*[A-Za-z]+"
     if kind == KIND_FABRIC:
         return _compile_fabric_fragment(fabric_names)
+    if kind == KIND_SIZE_PIECE:
+        return _compile_size_piece_fragment(size_names)
     if kind == KIND_OPTIONAL:
         inner_fragment = (
-            compile_component(comp.inner, fabric_names=fabric_names) if comp.inner else r".*"
+            compile_component(comp.inner, fabric_names=fabric_names, size_names=size_names)
+            if comp.inner else r".*"
         )
         return f"(?:{inner_fragment})?"
     raise ValueError(f"Tipo de bloco desconhecido: {kind!r}")
 
 
 def compile_components(
-    components: List[Component], *, fabric_names: Optional[Dict[str, List[str]]] = None
+    components: List[Component],
+    *,
+    fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
 ) -> str:
-    return "".join(compile_component(c, fabric_names=fabric_names) for c in components)
+    return "".join(
+        compile_component(c, fabric_names=fabric_names, size_names=size_names) for c in components
+    )
 
 
 def build_pattern(
@@ -235,9 +287,10 @@ def build_pattern(
     match_mode: str = MATCH_MODE_START,
     *,
     fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
 ) -> str:
     """Gera a regex final (com âncoras) a partir da estrutura visual."""
-    body = compile_components(components, fabric_names=fabric_names)
+    body = compile_components(components, fabric_names=fabric_names, size_names=size_names)
     if match_mode == MATCH_MODE_EXACT:
         return f"^\\s*{body}\\s*$"
     if match_mode == MATCH_MODE_CONTAINS:
@@ -313,17 +366,25 @@ def migrate_rule_dict(raw: dict) -> dict:
     return out
 
 
-def resolve_pattern(rule: dict, *, fabric_names: Optional[Dict[str, List[str]]] = None) -> str:
+def resolve_pattern(
+    rule: dict,
+    *,
+    fabric_names: Optional[Dict[str, List[str]]] = None,
+    size_names: Optional[List[str]] = None,
+) -> str:
     """Pattern final a usar na classificação: se a regra tem estrutura visual
     e não foi marcada como personalizada, a regex é SEMPRE regerada a partir
-    dos componentes (consultando o cadastro de tecidos atual) — nunca fica
-    "congelada" com uma lista de tecidos antiga. Caso contrário, usa o regex
+    dos componentes (consultando os cadastros de tecidos/tamanhos atuais) —
+    nunca fica "congelada" com uma lista antiga. Caso contrário, usa o regex
     guardado (personalizado ou regra legada)."""
     components = rule.get("components")
     if rule.get("custom_regex") or not components:
         return rule.get("pattern", "")
     try:
         comps = components_from_list(components)
-        return build_pattern(comps, rule.get("match_mode", MATCH_MODE_START), fabric_names=fabric_names)
+        return build_pattern(
+            comps, rule.get("match_mode", MATCH_MODE_START),
+            fabric_names=fabric_names, size_names=size_names,
+        )
     except ValueError:
         return rule.get("pattern", "")

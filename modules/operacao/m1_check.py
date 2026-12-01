@@ -62,6 +62,22 @@ _RE_IMAGE_SIZE = re.compile(r"\[(\d{2}:\d{2}:\d{2})\].*图像大小\s*:\s*([\d.]
 _RE_FINAL = re.compile(
     r"\[(\d{2}:\d{2}:\d{2})\].*发送打印结果到RIP.*作业ID\s*:\s*(-?\d+),\s*错误码\s*:\s*(-?\d+)"
 )
+# "Concluído, sem relatório de erro próprio" (ver docstring de find_physical_job
+# e a nota de 23/11/2026 abaixo) — um lote pode chegar no "作业状态:1" ou
+# "作业状态:0" (os dois vistos em dados reais levando a uma conclusão de verdade,
+# sem nunca ganhar a linha completa "发送打印结果到RIP...错误码" que `_RE_FINAL`
+# espera) — tratado como concluído sem erro (nunca fica "preso" bloqueando a busca
+# de `find_physical_job`), diferente de um lote que fica girando em outros códigos
+# (ex.: 11, 12 — vistos no caso real que motivou essa investigação) sem nunca
+# chegar a "0" ou "1": esse sim fica pendente de verdade.
+_RE_JOB_DONE = re.compile(r"\[(\d{2}:\d{2}:\d{2})\].*作业ID:\s*(-?\d+),\s*作业状态\s*:\s*[01](?!\d)")
+# Limpeza do arquivo temporário do lote ("删除TCP文件") — visto em dados reais
+# como outro sinal de conclusão de verdade, inclusive em lotes que nunca
+# chegam a um "作业状态:0"/"1" explícito antes dela (ex.: 10 -> 11 -> limpeza
+# direto). O lote genuinamente preso do caso real ("Sacolão ABC") nunca
+# chega a este ponto — nenhuma limpeza registrada pra ele em nenhum
+# momento do dia.
+_RE_JOB_CLEANUP = re.compile(r"作业ID:\s*(-?\d+),\s*删除TCP文件")
 
 STATUS_OK = "ok"
 STATUS_ERROR = "erro"
@@ -204,6 +220,31 @@ def parse_daily_log(path: Path) -> Tuple[List[DailyPrintJob], int]:
             completed.append(job)
             continue
 
+        m = _RE_JOB_DONE.search(line)
+        if m:
+            recognized += 1
+            job_id = m.group(2)
+            job = pending.get(job_id)
+            # Só marca "concluído sem erro" quem já estava na fila (`pending`,
+            # via _RE_QUEUED) — nunca cria uma entrada nova aqui: sem o "作业状态
+            # :10" antes, não dá pra confiar que isto é de fato um lote físico
+            # (pode ser ruído de outro tipo de linha com a mesma forma).
+            # Fica em `pending` mesmo depois disso (nunca é retirado aqui) —
+            # se a linha final de verdade (`_RE_FINAL`) aparecer depois pra
+            # este mesmo lote, ela sobrescreve com o código de erro real.
+            if job is not None and job.error_code is None:
+                job.error_code = 0
+            continue
+
+        m = _RE_JOB_CLEANUP.search(line)
+        if m:
+            recognized += 1
+            job_id = m.group(1)
+            job = pending.get(job_id)
+            if job is not None and job.error_code is None:
+                job.error_code = 0
+            continue
+
     # Jobs sem linha final (log cortado no fim do dia, fila interrompida
     # etc.) também entram, sem erro definido — ficam "sem correspondência"
     # na comparação porque não têm error_code.
@@ -216,14 +257,41 @@ def find_physical_job(
 ) -> Optional[DailyPrintJob]:
     """Lote físico (já com resultado final) que inclui o arquivo cujo
     processamento terminou em `end_time` — o primeiro lote, em ordem de
-    fila, enviado à impressora depois desse horário."""
-    finals = sorted(
-        (j for j in daily_jobs if j.error_code is not None),
-        key=lambda j: j.queued_time,
-    )
-    for j in finals:
-        if j.queued_time >= end_time:
-            return j
+    fila, enviado à impressora depois desse horário.
+
+    Bug real encontrado e corrigido (2026-11-23, caso real do usuário —
+    "Sacolão ABC", log diário de 20/11/2026): a versão anterior filtrava
+    só os lotes JÁ COM RESULTADO FINAL antes de procurar "o primeiro
+    depois de end_time" — um lote que entrou na fila (作业状态 :10,
+    reconhecido) mas nunca chegou a ter uma linha final reconhecida
+    (preso na fila, ex.: parado esperando o operador trocar o papel —
+    exatamente o que aconteceu nesse caso real: o lote imediatamente
+    seguinte ao "Sacolão ABC" ficou mais de 1h20 na fila sem resultado
+    final) era simplesmente IGNORADO pela busca, que pulava direto pro
+    PRÓXIMO lote que já tinha resultado — um lote de quase 50 MINUTOS
+    depois, sem relação nenhuma com o arquivo verificado — e aquele
+    resultado (coincidentemente sem erro) era reportado como "impressão
+    confirmada" pro Sacolão ABC inteiro, quando a fila real estava
+    efetivamente travada logo em seguida.
+
+    Corrigido pra nunca pular um lote: agora procura o PRIMEIRO lote (com
+    ou sem resultado) em ordem de fila depois de `end_time` e NUNCA
+    continua pra um lote posterior quando esse ainda não resolveu —
+    "resolvido" inclui chegar num "作业状态:0"/"1" OU na limpeza do
+    arquivo temporário (`_RE_JOB_DONE`/`_RE_JOB_CLEANUP`, ver
+    `parse_daily_log`), que juntos cobrem os caminhos de conclusão reais
+    vistos nos dados de validação (~9 meses) sem nunca ganhar a linha
+    "发送打印结果到RIP...错误código" que `_RE_FINAL` espera. Validado: com
+    essas duas linhas reconhecidas, nenhum dos 277 arquivos de referência
+    já conferidos muda de resultado — só o lote genuinamente preso do
+    caso real ("Sacolão ABC", nunca chega em nenhum desses dois) passa a
+    ficar corretamente "sem correspondência" em vez de confirmado contra
+    um lote muito mais tarde e sem relação nenhuma."""
+    candidates = sorted(daily_jobs, key=lambda j: j.queued_time)
+    for j in candidates:
+        if j.queued_time < end_time:
+            continue
+        return j if j.error_code is not None else None
     return None
 
 

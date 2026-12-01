@@ -18,11 +18,12 @@ from core.print_types import (
 )
 from core.printers import Printer, find_printer_by_computer_name, find_printer_by_display_name
 from core.printlogs_db import find_orders_by_source_path, find_pedido_fabric_rolls, make_job_hash
+from core.roll_thumbnail import ThumbnailItem, resolve_artwork_path
 from .models import Job, Block, PedidoSummary
 from .m1_check import STATUS_ERROR as _M1_STATUS_ERROR
 from .m1_check import STATUS_UNKNOWN_FORMAT as _M1_STATUS_UNKNOWN_FORMAT
 from .m1_check import check_job as _m1_check_job
-from .paths import versioned_path
+from .paths import sanitize_filename, versioned_path
 from .print_check import check_completeness
 
 _logger = get_logger(__name__)
@@ -481,9 +482,13 @@ def import_log_files(
     pular arquivo já importado (`existing_src`) ou com métricas inválidas
     (altura <= 0, ou `real_m` inconsistente com `height_mm`), inserir o item
     de ESPAÇO automático quando há avanço (`build_auto_gap_job`), e cruzar
-    com o log secundário (M1) — chamado para todo job não-ESPAÇO sempre que
-    `secondary_log_enabled` for True, mesmo com `secondary_log_folder` vazio
-    (nesse caso quem decide "pasta não configurada" é o próprio
+    com o log secundário (M1) — chamado pra TODO job, inclusive ESPAÇO
+    (pedido do usuário, 23/11/2026: confirmar o avanço contra o log
+    adicional igual a uma impressão comum — antes ESPAÇO nunca era
+    checado, então um avanço que o papel acabou NO MEIO dele, sem deixar
+    nenhum rastro na própria altura declarada, passava batido), sempre
+    que `secondary_log_enabled` for True, mesmo com `secondary_log_folder`
+    vazio (nesse caso quem decide "pasta não configurada" é o próprio
     `m1_check.check_job`, não esta função). Não lê nada de configuração nem
     de disco além dos próprios arquivos de log — quem chama decide o que
     configurar (pastas, regras, impressora)."""
@@ -527,8 +532,6 @@ def import_log_files(
     if secondary_log_enabled and outcome.jobs:
         sec_folder = (secondary_log_folder or "").strip()
         for job in outcome.jobs:
-            if job.is_gap:
-                continue
             res = _m1_check_job(folder=sec_folder, end_time=job.end_time)
             job.m1_status = res.status
             job.m1_detail = res.detail
@@ -670,9 +673,7 @@ def format_reimport_warning(check: ReimportCheck) -> str:
     return "\n".join(lines)
 
 
-def resolve_mirror_target_cm(mode: str, custom: str) -> float:
-    """Extraído de modules/operacao/ui.py:_get_mirror_target_cm. Levanta
-    ValueError para largura personalizada inválida ou fora de 8–40 cm."""
+def _resolve_target_cm(mode: str, custom: str) -> float:
     mode = (mode or "").strip()
     if mode in ("17", "21"):
         return float(mode)
@@ -686,6 +687,28 @@ def resolve_mirror_target_cm(mode: str, custom: str) -> float:
     if value < 8 or value > 40:
         raise ValueError("Use entre 8 cm e 40 cm.")
     return value
+
+
+def resolve_mirror_target_cm(mode: str, custom: str) -> float:
+    """Extraído de modules/operacao/ui.py:_get_mirror_target_cm. Levanta
+    ValueError para largura personalizada inválida ou fora de 8–40 cm."""
+    return _resolve_target_cm(mode, custom)
+
+
+def resolve_thumbnail_target_cm(mode: str, custom: str) -> float:
+    """Como resolve_mirror_target_cm, mas pra largura do JPG ROLO
+    (miniatura visual, ver core/roll_thumbnail.py) — configuração própria,
+    separada da largura do JPG espelhado (achado do usuário, 23/11/2026:
+    antes a miniatura reaproveitava a largura do espelhado sem que isso
+    fosse uma escolha)."""
+    return _resolve_target_cm(mode, custom)
+
+
+def resolve_thumbnail_mobile_target_cm(mode: str, custom: str) -> float:
+    """Como resolve_thumbnail_target_cm, mas pra largura do Gabarito
+    MOBILE (pedido do usuário, 26/11/2026) — configuração própria,
+    separada da largura do Gabarito normal."""
+    return _resolve_target_cm(mode, custom)
 
 
 def resolve_mirror_jpg_path(
@@ -715,6 +738,63 @@ def resolve_mirror_jpg_path(
         return versioned_path(folder / f"{base_name}.jpg")
 
     return versioned_path(out_jpg_dir / f"{base_name}.jpg")
+
+
+def resolve_thumbnail_output_path(
+    machine: Optional[str],
+    default_dir: Path,
+    roll_name: str,
+    printers: Optional[List[Printer]] = None,
+) -> Path:
+    """Como resolve_mirror_jpg_path, mas pra miniatura do rolo/Gabarito
+    NORMAL (ver core/roll_thumbnail.py) — pasta PRÓPRIA da impressora
+    (`thumb_output_dir`), nunca reaproveita o caminho do JPG de
+    comprovante. O Gabarito MOBILE não usa mais esta função (pedido do
+    usuário, 01/12/2026: sempre na MESMA pasta dos comprovantes, nunca na
+    pasta própria da impressora — ver _export_roll_thumbnail em
+    modules/operacao/ui.py). O NOME do arquivo é sempre o nome do rolo,
+    sanitizado (pedido do usuário, 26/11/2026, revertendo o nome fixo por
+    impressora de antes): um nome fixo ("ROLO - M1.jpg",
+    `thumb_output_filename`) fazia cada rolo novo sobrescrever o Gabarito
+    do anterior, sem nenhum jeito de olhar pra trás depois —
+    `thumb_output_filename` deixou de ser usado pra nomear o arquivo
+    (campo mantido só por compatibilidade com cadastros antigos, sem
+    efeito nenhum aqui). Com o nome do rolo, cada rolo vira o seu próprio
+    arquivo; gerar de novo o MESMO rolo (ex.: botão "Gerar Gabarito"
+    depois de mover a arte original de lugar) sobrescreve só o arquivo
+    desse rolo, nunca cria uma cópia nova. `default_dir` (pedido do
+    usuário, 30/11/2026: Gabarito normal na MESMA pasta dos comprovantes)
+    é a pasta de PDFs do rolo (ver pdf_dir em
+    modules/operacao/paths.py) — só usada quando a impressora não tem
+    `thumb_output_dir` próprio configurado. Sufixo "_miniatura" só nesse
+    fallback, pra nunca colidir com o `{roll_name}.pdf` do comprovante na
+    mesma pasta."""
+    roll_safe = sanitize_filename(roll_name)
+    pr = find_printer_by_display_name(machine or "", printers)
+    if pr and pr.thumb_output_dir.strip():
+        folder = Path(pr.thumb_output_dir.strip())
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / f"{roll_safe}.jpg"
+
+    return default_dir / f"{roll_safe}_miniatura.jpg"
+
+
+def build_thumbnail_items(jobs: List[Job], rodar_root: str) -> List[ThumbnailItem]:
+    """Monta a lista de itens pra miniatura do rolo (ver
+    core/roll_thumbnail.py) a partir dos Jobs reais da Operação — ordem de
+    impressão (end_time crescente, nunca a ordem de importação, que pode
+    misturar arquivos de pastas/logs diferentes); avanços (`is_gap`) nunca
+    tentam resolver arquivo nenhum, sempre viram espaço em branco."""
+    out: List[ThumbnailItem] = []
+    for job in sorted(jobs, key=lambda j: j.end_time):
+        artwork_path = (
+            None if job.is_gap
+            else resolve_artwork_path(rodar_root, job.document, job.end_time, job.tipo)
+        )
+        out.append(ThumbnailItem(
+            label=job.document, length_m=job.real_m, artwork_path=artwork_path, is_gap=job.is_gap,
+        ))
+    return out
 
 
 def format_duplicate_message(matches: Dict[tuple, list]) -> str:

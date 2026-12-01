@@ -25,6 +25,7 @@ from core.export_config import (
     save_export_cfg,
 )
 from core.fabrics import known_fabric_names_with_aliases
+from core.sizes import known_size_names, load_sizes, save_sizes
 from core.operators import normalize_operators
 from core.paths import pdf_rolls_dir, print_jpg_dir
 from core.print_pattern import (
@@ -322,6 +323,13 @@ def open_pattern_editor(
             fabric_cache["value"] = known_fabric_names_with_aliases()
         return fabric_cache["value"]
 
+    size_cache: Dict[str, object] = {}
+
+    def size_names():
+        if "value" not in size_cache:
+            size_cache["value"] = known_size_names()
+        return size_cache["value"]
+
     # ---- topo: tipo + correspondência ----
     top = ttk.Frame(frm)
     top.pack(fill="x")
@@ -613,13 +621,13 @@ def open_pattern_editor(
             kw = var_keyword.get().strip()
             if not kw:
                 return ""
-            return build_pattern([Component(kind=KIND_FIXED, value=kw)], mode, fabric_names=fabric_names())
+            return build_pattern([Component(kind=KIND_FIXED, value=kw)], mode, fabric_names=fabric_names(), size_names=size_names())
         if custom_state["manual"]:
             return var_regex.get().strip()
         comps = components_from_rows()
         if not comps:
             return ""
-        return build_pattern(comps, mode, fabric_names=fabric_names())
+        return build_pattern(comps, mode, fabric_names=fabric_names(), size_names=size_names())
 
     def current_mode() -> str:
         return _LABEL_TO_MODE.get(var_mode_label.get(), MATCH_MODE_START)
@@ -643,7 +651,7 @@ def open_pattern_editor(
         pattern = current_pattern()
         ok = test_against(text, pattern)
         msg = ("✓ combina com esta regra" if ok else "✗ não combina com esta regra")
-        others_hit = detect_conflicts([text], other_rules, fabric_names=fabric_names()).get(text, [])
+        others_hit = detect_conflicts([text], other_rules, fabric_names=fabric_names(), size_names=size_names()).get(text, [])
         if others_hit:
             msg += f"\nAtenção: também combina com: {', '.join(others_hit)} (a ordem da lista decide a prioridade)."
         var_test_result.set(msg)
@@ -663,7 +671,7 @@ def open_pattern_editor(
                 mark = "✓" if test_against(ex, pattern) else "✗"
                 lines.append(f"{mark} {ex}")
             lines.append(f"Regex: {pattern}")
-        conflicts = detect_conflicts(preview_examples(), other_rules, fabric_names=fabric_names())
+        conflicts = detect_conflicts(preview_examples(), other_rules, fabric_names=fabric_names(), size_names=size_names())
         for ex, names in conflicts.items():
             lines.append(f'Atenção: "{ex}" também combina com: {", ".join(names)}.')
         if mode_state["advanced"]:
@@ -695,7 +703,7 @@ def open_pattern_editor(
                 "Continuar?",
             ):
                 return
-        result = analyze_examples(examples, fabric_names=fabric_names())
+        result = analyze_examples(examples, fabric_names=fabric_names(), size_names=size_names())
         build_rows_from_analysis(result)
         custom_state["manual"] = False
         lbl_custom_notice.configure(text="")
@@ -742,7 +750,7 @@ def open_pattern_editor(
         build_rows_from_components(base_rule["components"])
     elif examples:
         try:
-            result = analyze_examples(examples, fabric_names=fabric_names())
+            result = analyze_examples(examples, fabric_names=fabric_names(), size_names=size_names())
             if not custom_state["manual"]:
                 build_rows_from_analysis(result)
                 analyzer_warnings[:] = result.warnings
@@ -789,7 +797,7 @@ def open_pattern_editor(
                 messagebox.showwarning("Padrão de impressão", "Informe a palavra-chave.")
                 return
             comp = Component(kind=KIND_FIXED, value=keyword)
-            pattern = build_pattern([comp], mode, fabric_names=fabric_names())
+            pattern = build_pattern([comp], mode, fabric_names=fabric_names(), size_names=size_names())
             try:
                 validate_pattern(pattern)
             except ValueError as e:
@@ -818,7 +826,7 @@ def open_pattern_editor(
                     "Padrão de impressão", "Informe ao menos um exemplo e confirme a estrutura antes de salvar."
                 )
                 return
-            pattern = build_pattern(comps, mode, fabric_names=fabric_names())
+            pattern = build_pattern(comps, mode, fabric_names=fabric_names(), size_names=size_names())
             try:
                 validate_pattern(pattern)
             except ValueError as e:
@@ -828,7 +836,7 @@ def open_pattern_editor(
             rule_examples = list(examples)
             is_custom = False
 
-        conflicts = detect_conflicts(rule_examples, other_rules, fabric_names=fabric_names())
+        conflicts = detect_conflicts(rule_examples, other_rules, fabric_names=fabric_names(), size_names=size_names())
         if conflicts:
             lines = [f'- "{ex}": também combina com {", ".join(names)}' for ex, names in conflicts.items()]
             if not messagebox.askyesno(
@@ -879,6 +887,7 @@ def build_print_types_section(parent: tk.Misc, on_saved: SavedCallback) -> ttk.L
     cfg = load_operacao_cfg()
     rules: List[dict] = normalize_rules(cfg.get("print_type_rules", DEFAULT_RULES))
     subtypes: List[str] = normalize_subtypes(cfg.get("print_type_subtypes", DEFAULT_SUBTYPES))
+    sizes: List[str] = list(load_sizes())
 
     body = ttk.Frame(box)
     body.pack(fill="x")
@@ -1061,16 +1070,59 @@ def build_print_types_section(parent: tk.Misc, on_saved: SavedCallback) -> ttk.L
     ttk.Button(sub_btns, text="Adicionar", command=add_subtype).pack(side="left")
     ttk.Button(sub_btns, text="Remover", command=remove_subtype).pack(side="left", padx=(6, 0))
 
+    # ---- Tamanhos cadastrados (bloco "Tamanho + tipo de peça", peça a peça) ----
+    ttk.Label(
+        sub_col, text="Tamanhos cadastrados (peça a peça)", style="PanelStrong.TLabel",
+    ).pack(anchor="w", pady=(16, 0))
+    ttk.Label(
+        sub_col,
+        text='Usados pelo bloco "Tamanho + tipo de peça" do editor de padrões — ex.: '
+        '"7 Encontro com Primos - G REG X50".',
+        style="Muted.TLabel", wraplength=260, justify="left",
+    ).pack(anchor="w", pady=(2, 6))
+    lb_sizes = tk.Listbox(sub_col, height=6, exportselection=False)
+    lb_sizes.pack(fill="x", pady=(0, 6))
+
+    def refresh_sizes() -> None:
+        lb_sizes.delete(0, tk.END)
+        for s in sizes:
+            lb_sizes.insert(tk.END, s)
+
+    var_size = tk.StringVar()
+    ttk.Entry(sub_col, textvariable=var_size).pack(fill="x")
+
+    def add_size() -> None:
+        name = var_size.get().strip()
+        if name and name not in sizes:
+            sizes.append(name)
+            refresh_sizes()
+        var_size.set("")
+
+    def remove_size() -> None:
+        sel = lb_sizes.curselection()
+        if not sel:
+            messagebox.showwarning("Tipos de impressão", "Selecione um tamanho na lista.")
+            return
+        del sizes[sel[0]]
+        refresh_sizes()
+
+    size_btns = ttk.Frame(sub_col)
+    size_btns.pack(fill="x", pady=(6, 0))
+    ttk.Button(size_btns, text="Adicionar", command=add_size).pack(side="left")
+    ttk.Button(size_btns, text="Remover", command=remove_size).pack(side="left", padx=(6, 0))
+
     def save() -> bool:
         current = load_operacao_cfg()
         current["print_type_rules"] = [dict(r) for r in rules]
         current["print_type_subtypes"] = list(subtypes)
         save_operacao_cfg(current)
+        save_sizes(sizes)
         on_saved("Operação")
         return True
 
     refresh_rules()
     refresh_subtypes()
+    refresh_sizes()
     box.save = save
     return box
 
@@ -1091,9 +1143,144 @@ def build_exportacao_section(parent: tk.Misc, on_saved: SavedCallback) -> ttk.La
     grid.pack(fill="x")
     collect_export = _export_defaults_rows(grid, cfg, 0)
 
+    # Comprovante mobile (pedido do usuário, 26/11/2026, só em Operação):
+    # mesmas tabelas do comprovante normal, numa única página contínua
+    # (sem quebra), mais fácil de ler rolando numa tela de celular —
+    # gerado junto do comprovante normal ao fechar/atualizar o rolo,
+    # salvo com o nome do rolo + "_mobile".
+    var_gen_mobile_comprovante = tk.BooleanVar(
+        value=bool(cfg.get("generate_mobile_comprovante_on_close", True))
+    )
+    ttk.Checkbutton(
+        box, text="Gerar o comprovante mobile automaticamente ao fechar/atualizar o rolo (Operação)",
+        variable=var_gen_mobile_comprovante,
+    ).pack(anchor="w", pady=(10, 0))
+
+    ttk.Label(box, text="Miniatura do rolo", style="PanelStrong.TLabel").pack(anchor="w", pady=(16, 0))
+    ttk.Label(
+        box,
+        text=(
+            "Pasta compartilhada (mesma para M1/M2/M3) onde os arquivos originais ficam "
+            "disponíveis por alguns dias/semanas depois de impressos, organizada por dia "
+            "(ex.: \"21-11\") — pedidos normais direto nela, reposições numa subpasta "
+            "\"_Reposições\". Em branco (padrão) desativa a miniatura: sem essa pasta não há "
+            "como localizar nenhum arquivo original pra montar o JPG com a arte impressa do "
+            "rolo (caminho/nome de saída continuam por impressora, em Gerenciar Impressoras)."
+        ),
+        style="Muted.TLabel", wraplength=860, justify="left",
+    ).pack(anchor="w", pady=(2, 6))
+
+    rodar_row = ttk.Frame(box)
+    rodar_row.pack(fill="x", pady=(0, 6))
+    var_rodar_dir = tk.StringVar(value=str(cfg.get("artwork_rodar_dir", "") or ""))
+    ttk.Entry(rodar_row, textvariable=var_rodar_dir, width=56).pack(side="left", fill="x", expand=True)
+
+    def on_browse_rodar_dir() -> None:
+        folder = filedialog.askdirectory(title="Pasta compartilhada dos arquivos originais (ex.: Z:\\_Rodar)")
+        if folder:
+            var_rodar_dir.set(folder)
+
+    ttk.Button(rodar_row, text="Procurar…", command=on_browse_rodar_dir).pack(side="left", padx=(8, 0))
+
+    # Gerar automaticamente ao fechar o rolo — pedido do usuário
+    # (26/11/2026): opção pra desligar essa geração automática, mantendo
+    # só o botão manual "Gerar Gabarito" em Operação.
+    var_gen_on_close = tk.BooleanVar(value=bool(cfg.get("generate_thumbnail_on_close", True)))
+    ttk.Checkbutton(
+        box, text="Gerar o Gabarito (miniatura do rolo) automaticamente ao fechar/atualizar o rolo",
+        variable=var_gen_on_close,
+    ).pack(anchor="w", pady=(2, 6))
+
+    # Largura do JPG ROLO — separada da largura do JPG espelhado acima
+    # (achado do usuário, 23/11/2026): são dois arquivos diferentes, com
+    # finalidades diferentes; antes a miniatura reaproveitava a largura
+    # do espelhado sem que isso fosse uma escolha.
+    var_thumb_jpg = tk.StringVar(value=str(cfg.get("thumb_jpg_width_mode", "17")))
+    var_thumb_custom = tk.StringVar(value=_fmt(cfg.get("thumb_jpg_width_cm_custom", 17.0)))
+
+    thumb_jpg_row = ttk.Frame(box)
+    thumb_jpg_row.pack(fill="x", pady=(4, 0))
+    ttk.Label(thumb_jpg_row, text="Largura do JPG ROLO").pack(side="left")
+    for text, value in (("17 cm", "17"), ("21 cm", "21"), ("Personalizado", "custom")):
+        ttk.Radiobutton(thumb_jpg_row, text=text, value=value, variable=var_thumb_jpg).pack(
+            side="left", padx=(10, 0)
+        )
+    ent_thumb_custom = ttk.Entry(thumb_jpg_row, textvariable=var_thumb_custom, width=6)
+    ent_thumb_custom.pack(side="left", padx=(10, 0))
+    ttk.Label(thumb_jpg_row, text="cm").pack(side="left", padx=(4, 0))
+
+    def _thumb_custom_state(*_):
+        ent_thumb_custom.configure(state="normal" if var_thumb_jpg.get() == "custom" else "disabled")
+
+    var_thumb_jpg.trace_add("write", _thumb_custom_state)
+    _thumb_custom_state()
+
+    # Gabarito MOBILE (pedido do usuário, 26/11/2026): segunda miniatura,
+    # mais estreita e leve, pensada pra abrir bem numa tela de celular —
+    # mesmo conteúdo do Gabarito normal acima, só numa largura menor e,
+    # desde 01/12/2026, um PDF (uma página por item) em vez de um JPG
+    # único — ver render_roll_thumbnail_to_pdf. Gerada junto com o
+    # Gabarito normal, sempre na mesma pasta do comprovante, salva com o
+    # nome do rolo + "_miniatura_mobile.pdf".
+    var_gen_mobile_thumb = tk.BooleanVar(
+        value=bool(cfg.get("generate_mobile_thumbnail_on_close", True))
+    )
+    ttk.Checkbutton(
+        box, text="Gerar o Gabarito mobile automaticamente ao fechar/atualizar o rolo",
+        variable=var_gen_mobile_thumb,
+    ).pack(anchor="w", pady=(10, 6))
+
+    var_thumb_mobile = tk.StringVar(value=str(cfg.get("thumb_mobile_width_mode", "custom")))
+    var_thumb_mobile_custom = tk.StringVar(value=_fmt(cfg.get("thumb_mobile_width_cm_custom", 9.0)))
+
+    thumb_mobile_row = ttk.Frame(box)
+    thumb_mobile_row.pack(fill="x", pady=(4, 0))
+    ttk.Label(thumb_mobile_row, text="Largura do Gabarito mobile").pack(side="left")
+    for text, value in (("9 cm", "9"), ("12 cm", "12"), ("Personalizado", "custom")):
+        ttk.Radiobutton(thumb_mobile_row, text=text, value=value, variable=var_thumb_mobile).pack(
+            side="left", padx=(10, 0)
+        )
+    ent_thumb_mobile_custom = ttk.Entry(thumb_mobile_row, textvariable=var_thumb_mobile_custom, width=6)
+    ent_thumb_mobile_custom.pack(side="left", padx=(10, 0))
+    ttk.Label(thumb_mobile_row, text="cm").pack(side="left", padx=(4, 0))
+
+    def _thumb_mobile_custom_state(*_):
+        ent_thumb_mobile_custom.configure(
+            state="normal" if var_thumb_mobile.get() == "custom" else "disabled"
+        )
+
+    var_thumb_mobile.trace_add("write", _thumb_mobile_custom_state)
+    _thumb_mobile_custom_state()
+
     def save() -> bool:
         try:
             export = collect_export()
+        except ValueError as e:
+            messagebox.showerror("Exportação", str(e))
+            return False
+        export["artwork_rodar_dir"] = var_rodar_dir.get().strip()
+        export["generate_thumbnail_on_close"] = bool(var_gen_on_close.get())
+        export["generate_mobile_thumbnail_on_close"] = bool(var_gen_mobile_thumb.get())
+        export["generate_mobile_comprovante_on_close"] = bool(var_gen_mobile_comprovante.get())
+        export["thumb_jpg_width_mode"] = var_thumb_jpg.get()
+        try:
+            if var_thumb_jpg.get() == "custom":
+                export["thumb_jpg_width_cm_custom"] = _num(
+                    var_thumb_custom.get(), "Largura do JPG ROLO", minimum=8, maximum=40
+                )
+            else:
+                export["thumb_jpg_width_cm_custom"] = float(var_thumb_jpg.get())
+        except ValueError as e:
+            messagebox.showerror("Exportação", str(e))
+            return False
+        export["thumb_mobile_width_mode"] = var_thumb_mobile.get()
+        try:
+            if var_thumb_mobile.get() == "custom":
+                export["thumb_mobile_width_cm_custom"] = _num(
+                    var_thumb_mobile_custom.get(), "Largura do Gabarito mobile", minimum=8, maximum=40
+                )
+            else:
+                export["thumb_mobile_width_cm_custom"] = float(var_thumb_mobile.get())
         except ValueError as e:
             messagebox.showerror("Exportação", str(e))
             return False

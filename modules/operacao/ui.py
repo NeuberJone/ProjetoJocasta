@@ -49,10 +49,27 @@ from core.printlogs_db import (
     update_roll_orders,
 )
 from core.roll_naming import build_roll_name
+from core.roll_thumbnail import render_roll_thumbnail_to_file, render_roll_thumbnail_to_pdf
 from core.vendedores import load_vendedores
 from core.version import APP_VERSION
 
 _logger = get_logger(__name__)
+
+# DPI do Gabarito mobile — igual ao padrão do Gabarito normal
+# (mirror_jpg_dpi). O Gabarito mobile virou um PDF, uma página por item
+# (pedido do usuário, 01/12/2026, ver core/roll_thumbnail.py:
+# render_roll_thumbnail_to_pdf) — cada página já é leve por si só (nunca
+# mais uma imagem única gigante), não tem motivo pra cortar o DPI em
+# cima disso.
+_MOBILE_THUMB_DPI = 300
+
+# Largura/DPI do comprovante mobile (pedido do usuário, 30/11/2026: JPG
+# contínuo em vez de PDF — mais fácil de abrir/ver no celular do que um
+# PDF, sem precisar de leitor nenhum). Largura próxima da do A4 (~21cm):
+# é texto/tabela, não arte — encolher demais (como no Gabarito mobile)
+# deixaria ilegível.
+_MOBILE_COMPROVANTE_WIDTH_CM = 21.0
+_MOBILE_COMPROVANTE_DPI = 150
 
 from .config import load_cfg
 from .exporters import (
@@ -60,6 +77,7 @@ from .exporters import (
     export_pdf_continuous,
     mirror_and_normal_to_jpg_scaled,
     pdf_all_pages_to_jpg_scaled,
+    pdf_first_page_to_jpg_scaled,
 )
 from .m1_check import STATUS_ERROR as M1_STATUS_ERROR
 from .m1_check import STATUS_LABELS as M1_STATUS_LABELS
@@ -73,6 +91,7 @@ from .parser import (
     build_auto_gap_job,
     build_blocks,
     build_pedido_summary,
+    build_thumbnail_items,
     canonicalize_fabric_name,
     check_reimported_jobs,
     detect_machine_from_logs,
@@ -88,6 +107,9 @@ from .parser import (
     resolve_default_import_dir,
     resolve_mirror_jpg_path,
     resolve_mirror_target_cm,
+    resolve_thumbnail_mobile_target_cm,
+    resolve_thumbnail_output_path,
+    resolve_thumbnail_target_cm,
     split_dnd_files,
 )
 from .paths import MODULE_NAME, jpg_dir, pdf_dir, sanitize_filename, temp_dir, versioned_path
@@ -151,9 +173,20 @@ _M1_WARN_STATUSES = frozenset({M1_STATUS_ERROR, M1_STATUS_NOT_FOUND, M1_STATUS_U
 
 def _row_needs_warning(job: Job) -> bool:
     """Linha que merece destaque visual (cor de "perigo" do tema) — pelo
-    cruzamento com o log adicional (só M1, ver m1_check.py) OU pela
-    verificação de impressão incompleta (M1/M2/M3, ver print_check.py)."""
-    return job.m1_status in _M1_WARN_STATUSES or job.print_status == PRINT_STATUS_INCOMPLETE
+    cruzamento com o log adicional (só M1, ver m1_check.py), pela
+    verificação de impressão incompleta (M1/M2/M3, ver print_check.py),
+    por ser um avanço (ESPAÇO) ou por ter observação anotada pelo
+    operador (pedido do usuário, 23/11/2026: espaços, avisos e
+    observações sempre destacados em vermelho nas listagens, mesmo
+    destaque já usado no comprovante — ver core/prisma_report.py:
+    _SPACE_TEXT/_OBSERVACAO_TEXT e
+    modules/operacao/exporters.py:_WARN_RED)."""
+    return (
+        job.m1_status in _M1_WARN_STATUSES
+        or job.print_status == PRINT_STATUS_INCOMPLETE
+        or job.is_gap
+        or bool(job.observacao)
+    )
 
 
 class PXPrintLogsUI(ttk.Frame):
@@ -279,6 +312,15 @@ class PXPrintLogsUI(ttk.Frame):
         )
         self.btn_open_comprovante.grid(row=0, column=7, sticky="e", padx=(0, 10))
 
+        # Gerar Gabarito (miniatura do rolo) sob demanda, a qualquer momento
+        # — pedido do usuário (26/11/2026), independente de "Fechar Rolo" e
+        # da opção "gerar automaticamente" em Configurações · Exportação:
+        # útil pra regenerar depois de mover/organizar os arquivos originais
+        # na pasta compartilhada, sem precisar fechar o rolo de novo.
+        ttk.Button(
+            top, text="Gerar Gabarito", command=self.on_generate_gabarito,
+        ).grid(row=0, column=8, sticky="e", padx=(0, 10))
+
         # Modo do PDF e JPG espelhado são padrões globais definidos em
         # Configurações (Operação e Planejador usam os mesmos); aqui só
         # mostramos um resumo.
@@ -287,6 +329,10 @@ class PXPrintLogsUI(ttk.Frame):
         self.var_jpg_mode = tk.StringVar(value=export_cfg.get("mirror_jpg_width_mode", "17"))
         self.var_jpg_custom = tk.StringVar(
             value=str(export_cfg.get("mirror_jpg_width_cm_custom", 17.0))
+        )
+        self.var_thumb_jpg_mode = tk.StringVar(value=export_cfg.get("thumb_jpg_width_mode", "17"))
+        self.var_thumb_jpg_custom = tk.StringVar(
+            value=str(export_cfg.get("thumb_jpg_width_cm_custom", 17.0))
         )
 
         self.drop_label = ttk.Label(
@@ -360,7 +406,7 @@ class PXPrintLogsUI(ttk.Frame):
         sbj = ttk.Scrollbar(details, orient="vertical", command=self.tree_Jobs.yview)
         self.tree_Jobs.configure(yscrollcommand=sbj.set)
         self.tree_Jobs.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=(0, 10))
-        self.tree_Jobs.bind("<Double-1>", self.on_edit_job_observacao)
+        self.tree_Jobs.bind("<Double-1>", self._on_double_click_detail_job)
         self.tree_Jobs.bind("<Button-3>", self._show_job_context_menu)
         self.tree_Jobs.bind("<Delete>", self._on_delete_key_detail)
         sbj.pack(side="right", fill="y", padx=(0, 10), pady=(0, 10))
@@ -612,6 +658,9 @@ class PXPrintLogsUI(ttk.Frame):
 
     def _get_mirror_target_cm(self) -> float:
         return resolve_mirror_target_cm(self.var_jpg_mode.get(), self.var_jpg_custom.get())
+
+    def _get_thumbnail_target_cm(self) -> float:
+        return resolve_thumbnail_target_cm(self.var_thumb_jpg_mode.get(), self.var_thumb_jpg_custom.get())
 
     # --------------------------
     # Machine / naming
@@ -1325,7 +1374,16 @@ class PXPrintLogsUI(ttk.Frame):
             self.on_edit_roll_item_dialog(sel[0])
 
     def on_edit_roll_item_dialog(self, iid: Optional[str]) -> None:
-        job = self._get_roll_list_job(iid)
+        self._open_edit_item_dialog(self._get_roll_list_job(iid))
+
+    def _open_edit_item_dialog(self, job: Optional[Job]) -> None:
+        """Diálogo único "Editar item" — pedido do usuário (23/11/2026):
+        reúne tudo que é editável de UM item (nome do arquivo, tecido,
+        pedido, tipo, observação) numa tela só, em vez de ações separadas
+        ("Editar tecido"/"Editar pedido"/"Editar tipo" por pedido inteiro,
+        "Observação…" à parte). Chamado tanto da aba "Lista do rolo"
+        quanto de "Detalhes do bloco" — as duas operam sobre o mesmo
+        `Job`, só com telas de origem diferentes."""
         if job is None:
             return
         if job.is_gap:
@@ -1361,6 +1419,15 @@ class PXPrintLogsUI(ttk.Frame):
         ent_ped = ttk.Entry(frm, textvariable=var_ped, width=60)
         ent_ped.pack(fill="x")
 
+        ttk.Label(frm, text="Tipo:").pack(anchor="w", pady=(10, 2))
+        tipo_options = all_type_options(
+            self.mcfg.get("print_type_rules", DEFAULT_RULES),
+            self.mcfg.get("print_type_subtypes", DEFAULT_SUBTYPES),
+        )
+        var_tipo = tk.StringVar(value=job.tipo)
+        cmb_tipo = ttk.Combobox(frm, textvariable=var_tipo, values=tipo_options, width=57)
+        cmb_tipo.pack(fill="x")
+
         ttk.Label(frm, text="Observação:").pack(anchor="w", pady=(10, 2))
         txt_obs = tk.Text(frm, width=60, height=4, wrap="word")
         txt_obs.pack(fill="both", expand=True)
@@ -1373,6 +1440,7 @@ class PXPrintLogsUI(ttk.Frame):
             new_doc = var_doc.get().strip()
             new_fab = var_fab.get().strip().upper()
             new_ped = var_ped.get().strip()
+            new_tipo = var_tipo.get().strip()
             new_obs = txt_obs.get("1.0", "end-1c").strip()
 
             if not new_doc:
@@ -1384,6 +1452,9 @@ class PXPrintLogsUI(ttk.Frame):
             if not new_ped:
                 messagebox.showwarning("Editar item", "O pedido não pode ficar vazio.")
                 return
+            if not new_tipo:
+                messagebox.showwarning("Editar item", "O tipo não pode ficar vazio.")
+                return
 
             if new_fab != job.fabric:
                 job.fabric = new_fab
@@ -1391,6 +1462,9 @@ class PXPrintLogsUI(ttk.Frame):
             if new_ped != job.pedido:
                 job.pedido = new_ped
                 job.pedido_manual = True
+            if new_tipo != job.tipo:
+                job.tipo = new_tipo
+                job.tipo_manual = True
             job.document = new_doc
             job.observacao = new_obs
 
@@ -1490,10 +1564,17 @@ class PXPrintLogsUI(ttk.Frame):
             self.tree_Jobs.selection_set(iid)
         sel = list(self.tree_Jobs.selection())
 
-        label = "Observação…" if len(sel) <= 1 else f"Observação (em {len(sel)} arquivos)…"
         menu = tk.Menu(self, tearoff=0)
+        if len(sel) <= 1:
+            menu.add_command(
+                label="Editar item…",
+                command=lambda: self._open_edit_item_dialog(self._get_detail_job(sel[0]) if sel else None),
+            )
+            obs_label = "Observação…"
+        else:
+            obs_label = f"Observação (em {len(sel)} arquivos)…"
         menu.add_command(
-            label=label,
+            label=obs_label,
             command=lambda: self._open_observacao_dialog(
                 [j for j in (self._get_detail_job(i) for i in sel) if j is not None]
             ),
@@ -1509,18 +1590,19 @@ class PXPrintLogsUI(ttk.Frame):
         finally:
             menu.grab_release()
 
-    def on_edit_job_observacao(self, event=None):
+    def _on_double_click_detail_job(self, event=None):
+        """Duplo clique em "Detalhes do bloco" abre o mesmo diálogo
+        "Editar item" completo de "Lista do rolo" (ver
+        _open_edit_item_dialog) — consistente entre as duas abas, que
+        operam sobre o mesmo Job."""
         if event is not None:
             iid = self.tree_Jobs.identify_row(event.y)
             if not iid:
                 return
-            if iid not in self.tree_Jobs.selection():
-                self.tree_Jobs.selection_set(iid)
+            self.tree_Jobs.selection_set(iid)
         sel = list(self.tree_Jobs.selection())
         if sel:
-            self._open_observacao_dialog(
-                [j for j in (self._get_detail_job(i) for i in sel) if j is not None]
-            )
+            self._open_edit_item_dialog(self._get_detail_job(sel[0]))
 
     def _open_observacao_dialog(self, jobs: List[Job]) -> None:
         if not jobs:
@@ -2007,6 +2089,8 @@ class PXPrintLogsUI(ttk.Frame):
         self.var_mode.set(export_cfg.get("report_mode_default", "full"))
         self.var_jpg_mode.set(export_cfg.get("mirror_jpg_width_mode", "17"))
         self.var_jpg_custom.set(str(export_cfg.get("mirror_jpg_width_cm_custom", 17.0)))
+        self.var_thumb_jpg_mode.set(export_cfg.get("thumb_jpg_width_mode", "17"))
+        self.var_thumb_jpg_custom.set(str(export_cfg.get("thumb_jpg_width_cm_custom", 17.0)))
         self._update_fixed_summary()
 
         rules = normalize_rules(self.mcfg.get("print_type_rules", DEFAULT_RULES))
@@ -2107,6 +2191,105 @@ class PXPrintLogsUI(ttk.Frame):
     def _resolve_mirror_jpg_path(self, out_jpg_dir: Path, base_name: str) -> Path:
         return resolve_mirror_jpg_path(self.machine, out_jpg_dir, base_name)
 
+    def _export_roll_thumbnail(
+        self, default_dir: Path, roll_name: str, target_cm: float, dpi: int, rotation: int,
+        *, generate_normal: bool = True, generate_mobile: bool = True,
+    ) -> None:
+        """Miniatura visual do rolo/Gabarito (pedido do usuário,
+        22/11/2026) — ver core/roll_thumbnail.py pro desenho completo.
+        Chamada depois do rolo já salvo no banco (ver on_export), nunca
+        antes: se a geração falhar, o fechamento do rolo em si já está
+        garantido. `roll_name` (não mais um `base_name` com data/modo)
+        nomeia o arquivo de saída (pedido do usuário, 26/11/2026): cada
+        rolo vira o seu próprio Gabarito, nunca sobrescrevendo o de outro
+        rolo — ver resolve_thumbnail_output_path. `generate_normal`/
+        `generate_mobile` (pedido do usuário, 26/11/2026) permitem ligar
+        só uma das duas variantes — o botão "Gerar Gabarito" (ver
+        on_generate_gabarito) sempre gera as duas (valores padrão); o
+        fechamento automático do rolo lê as opções de Configurações ·
+        Exportação pra decidir cada uma independente. `default_dir`
+        (pedido do usuário, 30/11/2026) é a pasta de PDFs (comprovantes)
+        do rolo, não mais a de JPGs — usada pro Gabarito NORMAL só
+        quando a impressora não tem `thumb_output_dir` próprio
+        configurado (ver resolve_thumbnail_output_path). O Gabarito
+        MOBILE (PDF — ver render_roll_thumbnail_to_pdf) SEMPRE vai pra
+        `default_dir`, nunca pra `thumb_output_dir` da impressora (pedido
+        explícito do usuário, 01/12/2026: comprovantes e Gabarito mobile
+        no mesmo esquema de pastas, pra ficar fácil de achar/compartilhar
+        junto do comprovante)."""
+        rodar_root = str(load_export_cfg().get("artwork_rodar_dir", "") or "")
+        if not rodar_root.strip():
+            return  # recurso não configurado — sem aviso, ver docstring do módulo
+        if not generate_normal and not generate_mobile:
+            return
+
+        items = build_thumbnail_items(self.Jobs, rodar_root)
+
+        if generate_normal:
+            output_path = resolve_thumbnail_output_path(self.machine, default_dir, roll_name)
+            render_roll_thumbnail_to_file(
+                items, output_path, target_width_cm=target_cm, dpi=dpi, quality=95, rotation=rotation,
+            )
+
+        if generate_mobile:
+            cfg = load_export_cfg()
+            mobile_cm = resolve_thumbnail_mobile_target_cm(
+                str(cfg.get("thumb_mobile_width_mode", "custom")),
+                str(cfg.get("thumb_mobile_width_cm_custom", 9.0)),
+            )
+            # Sempre em default_dir (nunca em thumb_output_dir da
+            # impressora, diferente do Gabarito normal acima) — pedido do
+            # usuário, 01/12/2026: junto do comprovante, não espalhado
+            # pela pasta própria de cada impressora. "_miniatura_mobile"
+            # (nunca só "_mobile") pra não colidir com o
+            # "{roll}_mobile.pdf" do comprovante mobile, na MESMA pasta.
+            mobile_path = default_dir / f"{sanitize_filename(roll_name)}_miniatura_mobile.pdf"
+            render_roll_thumbnail_to_pdf(
+                items, mobile_path, target_width_cm=mobile_cm, dpi=_MOBILE_THUMB_DPI, rotation=rotation,
+            )
+
+    def on_generate_gabarito(self):
+        """Botão "Gerar Gabarito" (pedido do usuário, 26/11/2026): gera a
+        miniatura do rolo (ver core/roll_thumbnail.py) sob demanda, sem
+        precisar fechar/atualizar o rolo — útil pra regenerar depois de
+        mover/organizar os arquivos originais na pasta compartilhada,
+        ou quando "Gerar o Gabarito automaticamente" está desligado em
+        Configurações · Exportação. Depende só dos Jobs já importados
+        nesta sessão, nunca do rolo estar salvo no banco."""
+        if not self.Jobs or not self.machine:
+            messagebox.showwarning("Nada para gerar", "Importe logs primeiro.")
+            return
+
+        rodar_root = str(load_export_cfg().get("artwork_rodar_dir", "") or "")
+        if not rodar_root.strip():
+            messagebox.showwarning(
+                "Gabarito não configurado",
+                "Configure a pasta compartilhada dos arquivos originais "
+                "(\"Miniatura do rolo\") em Configurações · Exportação primeiro.",
+            )
+            return
+
+        try:
+            roll = self._get_roll_name()
+        except Exception:
+            roll = "rolo"
+
+        out_pdf_dir = pdf_dir(datetime.now())
+        target_cm = self._get_thumbnail_target_cm()
+        dpi = int(load_export_cfg().get("mirror_jpg_dpi", 300))
+        printer = find_printer_by_display_name(self.machine or "")
+        rotation = printer.jpg_rotation if printer else 0
+
+        try:
+            self._export_roll_thumbnail(out_pdf_dir, roll, target_cm, dpi, rotation)
+        except Exception as e:
+            log_exception(_logger, "Manual roll thumbnail generation failed", e)
+            messagebox.showerror("Erro ao gerar Gabarito", f"{type(e).__name__}: {e}")
+            return
+
+        self.status.configure(text=self.status.cget("text") + " | Gabarito gerado")
+        messagebox.showinfo("Gabarito gerado", "Miniatura do rolo (Gabarito) gerada com sucesso.")
+
     def on_export(self, which: str):
         if not self.blocks or not self.machine:
             messagebox.showwarning("Nada para exportar", "Importe logs primeiro.")
@@ -2138,6 +2321,22 @@ class PXPrintLogsUI(ttk.Frame):
         base_name = f"{date_iso}_{self.machine}_{roll_safe}" + (f"_{mode_tag}" if mode_tag else "")
 
         normal_path = str(versioned_path(out_pdf_dir / f"{base_name}.pdf"))
+        # Comprovante mobile (pedido do usuário, 26/11/2026; ganhou também
+        # uma versão JPG em 30/11/2026): mesmas tabelas do comprovante
+        # normal (ver export_pdf_continuous), numa única página contínua,
+        # sem quebra — mais fácil de ler rolando numa tela de celular.
+        # Gera os DOIS formatos (pedido do usuário) a partir do mesmo
+        # conteúdo: o PDF contínuo em si, e uma conversão dele pra uma
+        # única imagem JPG (mesma técnica do JPG espelhado pra impressora,
+        # ver pdf_first_page_to_jpg_scaled) — quem preferir abrir sem
+        # leitor de PDF usa o JPG. Nome = nome do rolo + "_mobile"
+        # (PDF)/"_comprovante_mobile" (JPG) — nenhum dos dois colide com
+        # o "{roll}_miniatura_mobile.pdf" do Gabarito mobile, também
+        # nesta MESMA pasta (ver _export_roll_thumbnail). Nunca
+        # versionados: fechar/atualizar o MESMO rolo sobrescreve os dois
+        # arquivos desse rolo, nunca um "_v2"/"_v3" acumulando por rolo.
+        mobile_path = str(out_pdf_dir / f"{roll_safe}_mobile.pdf")
+        mobile_jpg_path = str(out_pdf_dir / f"{roll_safe}_comprovante_mobile.jpg")
         mirror_path = str(self._resolve_mirror_jpg_path(out_jpg_dir, base_name))
         tmp_mirror_pdf = str(out_temp_dir / f"{base_name}.tmp.pdf")
         tmp_normal_pdf = str(out_temp_dir / f"{base_name}.normal.tmp.pdf")
@@ -2289,6 +2488,8 @@ class PXPrintLogsUI(ttk.Frame):
                 "pdf_dir": str(out_pdf_dir),
                 "jpg_dir": str(out_jpg_dir),
                 "normal_path": normal_path if which in ("normal", "both") else None,
+                "mobile_path": mobile_path if which in ("normal", "both") else None,
+                "mobile_jpg_path": mobile_jpg_path if which in ("normal", "both") else None,
                 "mirror_path": mirror_path if which in ("mirror", "both") else None,
                 "mirror_width_cm": (target_cm if which in ("mirror", "both") else None),
                 "mirror_dpi": (dpi if which in ("mirror", "both") else None),
@@ -2349,6 +2550,62 @@ class PXPrintLogsUI(ttk.Frame):
                 )
             except Exception as e:
                 log_exception(_logger, "Vendor/PDF resolution after export failed", e)
+
+            # Comprovante mobile (pedido do usuário, 26/11/2026; ganhou
+            # também uma versão JPG em 30/11/2026, pedido do usuário: "pode
+            # ter dois jeitos jpg e pdf"): mesmas tabelas do comprovante
+            # normal, renderizadas numa única página contínua (ver
+            # export_pdf_continuous) — essa é a entrega em PDF. A mesma
+            # página também vira uma única imagem JPG (mesma técnica do
+            # JPG espelhado pra impressora, ver pdf_first_page_to_jpg_
+            # scaled), pra quem preferir abrir sem leitor de PDF. Isolado
+            # no próprio try pelo mesmo motivo do bloco acima — o rolo já
+            # foi salvo com sucesso; uma falha aqui nunca pode aparecer
+            # como se o fechamento tivesse falhado — se o PDF já foi
+            # escrito e só a conversão pra JPG falhar, o PDF continua
+            # valendo como entrega. "generate_mobile_comprovante_on_close"
+            # deixa desligar essa geração automática (PDF + JPG juntos).
+            if which in ("normal", "both") and bool(
+                load_export_cfg().get("generate_mobile_comprovante_on_close", True)
+            ):
+                try:
+                    export_pdf_continuous(
+                        mobile_path, self.blocks, roll, self.machine,
+                        mode=mode, mirrored=False, pedidos=self.pedidos,
+                        report_style=report_style, printer_name=printer_full_name,
+                    )
+                    pdf_first_page_to_jpg_scaled(
+                        mobile_path, mobile_jpg_path,
+                        target_width_cm=_MOBILE_COMPROVANTE_WIDTH_CM,
+                        dpi=_MOBILE_COMPROVANTE_DPI, quality=90, rotation=0,
+                    )
+                except Exception as e:
+                    log_exception(_logger, "Mobile comprovante generation failed", e)
+
+            # Miniatura visual do rolo (pedido do usuário, 22/11/2026): ver
+            # core/roll_thumbnail.py. Isolado no próprio try pelo mesmo
+            # motivo do bloco acima — nunca pode fazer o fechamento do
+            # rolo parecer ter falhado. "artwork_rodar_dir" vazio (padrão)
+            # desativa a miniatura sem gerar erro nenhum: sem essa pasta
+            # não há como localizar nenhum arquivo original.
+            # "generate_thumbnail_on_close"/"generate_mobile_thumbnail_
+            # on_close" (pedido do usuário, 26/11/2026) deixam desligar
+            # cada variante (normal/mobile) independente, só na geração
+            # AUTOMÁTICA; o botão "Gerar Gabarito" sempre gera as duas.
+            # Pasta de saída padrão é a de PDFs (pedido do usuário,
+            # 30/11/2026: Gabarito normal e mobile juntos do comprovante
+            # normal/mobile, não mais na pasta de JPGs).
+            export_cfg_now = load_export_cfg()
+            gen_normal_thumb = bool(export_cfg_now.get("generate_thumbnail_on_close", True))
+            gen_mobile_thumb = bool(export_cfg_now.get("generate_mobile_thumbnail_on_close", True))
+            if gen_normal_thumb or gen_mobile_thumb:
+                try:
+                    self._export_roll_thumbnail(
+                        out_pdf_dir, roll, self._get_thumbnail_target_cm(), dpi, rotation,
+                        generate_normal=gen_normal_thumb, generate_mobile=gen_mobile_thumb,
+                    )
+                except Exception as e:
+                    log_exception(_logger, "Roll thumbnail generation failed", e)
 
         except Exception as e:
             log_exception(_logger, "Production export database persistence failed", e)

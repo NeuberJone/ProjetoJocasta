@@ -99,6 +99,12 @@ class OperacaoFilenameTagIntegrationTests(unittest.TestCase):
                     Path(path).write_bytes(b"pdf already generated")
 
                 stack.enter_context(patch("modules.operacao.ui.export_pdf", side_effect=_fake_export_pdf))
+                # Comprovante mobile (26/11/2026) também é gerado na
+                # exportação "normal" — sem mockar, _render_body tentaria
+                # ler atributos reais (fabric, is_gap...) do Block fake
+                # (object()) usado neste teste e quebraria.
+                stack.enter_context(patch("modules.operacao.ui.export_pdf_continuous", side_effect=
+                    lambda path, *args, **kwargs: Path(path).write_bytes(b"mobile pdf already generated")))
                 stack.enter_context(patch(
                     "modules.operacao.ui.save_export_transactional", return_value=(1, True),
                 ))

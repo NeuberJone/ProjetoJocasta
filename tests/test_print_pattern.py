@@ -11,6 +11,7 @@ from core.print_pattern import (
     KIND_NUMBER_LETTERS,
     KIND_OPTIONAL,
     KIND_SEPARATOR,
+    KIND_SIZE_PIECE,
     KIND_VARIABLE,
     MATCH_MODE_CONTAINS,
     MATCH_MODE_EXACT,
@@ -27,6 +28,7 @@ import re
 
 
 FAB = {"Dryfit": ["Dryfit", "dryfit", "dry fit"], "Aeroready": ["Aeroready", "aeroready"]}
+SIZES = ["G", "GG", "P", "PP", "M"]
 
 
 class StripExtensionTests(unittest.TestCase):
@@ -100,6 +102,25 @@ class CompileComponentTests(unittest.TestCase):
         frag = compile_component(Component(kind=KIND_OPTIONAL, inner=inner))
         self.assertTrue(re.fullmatch(frag, ""))
         self.assertTrue(re.fullmatch(frag, "X"))
+
+    def test_size_piece_component_matches_registered_size_and_fixed_type(self):
+        frag = compile_component(Component(kind=KIND_SIZE_PIECE), size_names=SIZES)
+        self.assertTrue(re.fullmatch(frag, "G REG", re.IGNORECASE))
+        self.assertTrue(re.fullmatch(frag, "PP CAM", re.IGNORECASE))
+        # tipo de peça fora da lista fechada não combina.
+        self.assertFalse(re.fullmatch(frag, "G ROUPA", re.IGNORECASE))
+        # tamanho não cadastrado não combina.
+        self.assertFalse(re.fullmatch(frag, "XG REG", re.IGNORECASE))
+
+    def test_size_piece_component_quantity_suffix_is_optional(self):
+        frag = compile_component(Component(kind=KIND_SIZE_PIECE), size_names=SIZES)
+        self.assertTrue(re.fullmatch(frag, "G REG X50", re.IGNORECASE))
+        self.assertTrue(re.fullmatch(frag, "G REG", re.IGNORECASE))
+        self.assertFalse(re.fullmatch(frag, "G REG X", re.IGNORECASE))
+
+    def test_size_piece_component_without_registry_falls_back_to_generic_text(self):
+        frag = compile_component(Component(kind=KIND_SIZE_PIECE), size_names=[])
+        self.assertTrue(re.fullmatch(frag, "Qualquer REG", re.IGNORECASE))
 
 
 class BuildPatternMatchModeTests(unittest.TestCase):
@@ -198,6 +219,29 @@ class ResolvePatternTests(unittest.TestCase):
             "custom_regex": True,
         }
         self.assertEqual(resolve_pattern(rule), rule["pattern"])
+
+    def test_piece_by_piece_rule_regenerates_pattern_from_live_size_registry(self):
+        rule = {
+            "name": "Peça a peça",
+            "pattern": "stale",
+            "match_mode": MATCH_MODE_EXACT,
+            "components": [
+                {"kind": KIND_VARIABLE},
+                {"kind": KIND_SEPARATOR, "value": "-"},
+                {"kind": KIND_SIZE_PIECE},
+            ],
+            "custom_regex": False,
+        }
+        pattern_v1 = resolve_pattern(rule, size_names=["G"])
+        self.assertTrue(re.match(pattern_v1, "7 Encontro com Primos - G REG X50", re.IGNORECASE))
+        self.assertFalse(re.match(pattern_v1, "7 Encontro com Primos - GG REG X50", re.IGNORECASE))
+
+        # Tamanho novo cadastrado depois -> a mesma regra passa a reconhecer.
+        pattern_v2 = resolve_pattern(rule, size_names=["GG"])
+        self.assertTrue(re.match(pattern_v2, "7 Encontro com Primos - GG REG X50", re.IGNORECASE))
+
+        # Não confunde um "pedido corrido" comum com peça a peça.
+        self.assertFalse(re.match(pattern_v2, "16-10 - Dryfit - Nome do pedido", re.IGNORECASE))
 
 
 if __name__ == "__main__":
