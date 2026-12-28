@@ -54,13 +54,14 @@ class ExportRollThumbnailTests(unittest.TestCase):
         generate_normal/generate_mobile — os valores padrão (True, True)
         precisam gerar as DUAS variantes, não só a normal. A variante
         mobile (PDF, pedido do usuário, 01/12/2026) não chama mais
-        resolve_thumbnail_output_path — o caminho é sempre dentro de
-        default_dir, direto (ver test_mobile_variant_uses_its_own_width_
-        and_pdf_format abaixo)."""
+        resolve_thumbnail_output_path — o caminho vem de
+        resolve_mobile_comprovante_dir (ver test_mobile_variant_uses_
+        its_own_width_and_pdf_format abaixo)."""
         app = _make_app()
         with patch("modules.operacao.ui.load_export_cfg", return_value={"artwork_rodar_dir": r"Z:\_Rodar"}), \
              patch("modules.operacao.ui.build_thumbnail_items", return_value=[object()]), \
              patch("modules.operacao.ui.resolve_thumbnail_output_path") as mock_resolve, \
+             patch("modules.operacao.ui.resolve_mobile_comprovante_dir", return_value=Path("/x/jpg/Mobile")), \
              patch("modules.operacao.ui.render_roll_thumbnail_to_file") as mock_render, \
              patch("modules.operacao.ui.render_roll_thumbnail_to_pdf") as mock_render_pdf:
             PXPrintLogsUI._export_roll_thumbnail(app, Path("/x/jpg"), "base", 21.0, 300, 90)
@@ -86,6 +87,9 @@ class ExportRollThumbnailTests(unittest.TestCase):
                 "thumb_mobile_width_cm_custom": 9.0,
             },
         ), patch("modules.operacao.ui.build_thumbnail_items", return_value=[object()]), \
+             patch(
+                 "modules.operacao.ui.resolve_mobile_comprovante_dir", return_value=Path("/x/jpg/Mobile"),
+             ) as mock_mobile_dir, \
              patch("modules.operacao.ui.render_roll_thumbnail_to_pdf") as mock_render:
             PXPrintLogsUI._export_roll_thumbnail(
                 app, Path("/x/jpg"), "base", 21.0, 300, 90, generate_normal=False,
@@ -95,18 +99,42 @@ class ExportRollThumbnailTests(unittest.TestCase):
         args, kwargs = mock_render.call_args
         self.assertEqual(kwargs["target_width_cm"], 9.0)
         self.assertEqual(kwargs["dpi"], 300)
-        # Caminho sempre dentro de default_dir, nunca numa pasta própria
-        # de impressora — pedido do usuário (01/12/2026): junto do
-        # comprovante.
-        self.assertEqual(args[1], Path("/x/jpg/base_miniatura_mobile.pdf"))
+        # Caminho vem da mesma pasta do comprovante mobile (pedido do
+        # usuário, 03/12/2026: "cria uma pasta separada dos comprovantes
+        # normais... para os comprovantes e miniaturas mobile").
+        mock_mobile_dir.assert_called_once_with("", Path("/x/jpg"))
+        self.assertEqual(args[1], Path("/x/jpg/Mobile/base_miniatura_mobile.pdf"))
+
+    def test_mobile_variant_never_applies_the_printer_mirror_rotation(self):
+        """Achado do usuário (02/12/2026): o Gabarito mobile saía na
+        horizontal em vez de vertical — `rotation` (parâmetro recebido
+        por `_export_roll_thumbnail`, vindo de `printer.jpg_rotation`,
+        pra orientar o JPG espelhado físico que vai pra RIP) estava
+        sendo aplicado também ao PDF mobile, que é só pra leitura humana
+        numa tela de celular e deve ficar sempre na orientação natural
+        de cada bloco. `rotation=90` aqui simula uma impressora
+        configurada com rotação física — mesmo assim o PDF mobile tem
+        que ir com rotation=0."""
+        app = _make_app()
+        with patch("modules.operacao.ui.load_export_cfg", return_value={"artwork_rodar_dir": r"Z:\_Rodar"}), \
+             patch("modules.operacao.ui.build_thumbnail_items", return_value=[object()]), \
+             patch("modules.operacao.ui.resolve_mobile_comprovante_dir", return_value=Path("/x/jpg/Mobile")), \
+             patch("modules.operacao.ui.render_roll_thumbnail_to_pdf") as mock_render:
+            PXPrintLogsUI._export_roll_thumbnail(
+                app, Path("/x/jpg"), "base", 21.0, 300, 90, generate_normal=False,
+            )
+
+        mock_render.assert_called_once()
+        self.assertEqual(mock_render.call_args.kwargs["rotation"], 0)
 
     def test_mobile_variant_ignores_printer_specific_thumb_output_dir(self):
         """Pedido explícito do usuário (01/12/2026): comprovantes e
-        Gabarito mobile no mesmo esquema de pastas do comprovante normal
+        Gabarito mobile no mesmo esquema de pastas do comprovante mobile
         — mesmo com a impressora tendo thumb_output_dir próprio
         configurado (o que SIM desvia o Gabarito normal, ver
-        resolve_thumbnail_output_path), o mobile continua sempre em
-        default_dir."""
+        resolve_thumbnail_output_path), o mobile continua sempre na
+        pasta resolvida por resolve_mobile_comprovante_dir, nunca na
+        pasta própria da impressora."""
         app = _make_app()
         with patch(
             "modules.operacao.ui.load_export_cfg",
@@ -115,13 +143,39 @@ class ExportRollThumbnailTests(unittest.TestCase):
              patch(
                  "modules.operacao.ui.find_printer_by_display_name",
                  return_value=SimpleNamespace(thumb_output_dir=r"Z:\GabaritoM1"),
+             ), patch(
+                 "modules.operacao.ui.resolve_mobile_comprovante_dir", return_value=Path("/x/jpg/Mobile"),
              ), patch("modules.operacao.ui.render_roll_thumbnail_to_pdf") as mock_render:
             PXPrintLogsUI._export_roll_thumbnail(
                 app, Path("/x/jpg"), "base", 21.0, 300, 90, generate_normal=False,
             )
 
         args, _ = mock_render.call_args
-        self.assertEqual(args[1], Path("/x/jpg/base_miniatura_mobile.pdf"))
+        self.assertEqual(args[1], Path("/x/jpg/Mobile/base_miniatura_mobile.pdf"))
+
+    def test_mobile_variant_uses_the_configured_mobile_comprovante_dir(self):
+        """`mobile_comprovante_output_dir` (Configurações · Exportação)
+        vale pro Gabarito mobile também, não só pro comprovante mobile —
+        os dois sempre na MESMA pasta (pedido do usuário, 03/12/2026)."""
+        app = _make_app()
+        with patch(
+            "modules.operacao.ui.load_export_cfg",
+            return_value={
+                "artwork_rodar_dir": r"Z:\_Rodar",
+                "mobile_comprovante_output_dir": r"Z:\MobileCustom",
+            },
+        ), patch("modules.operacao.ui.build_thumbnail_items", return_value=[object()]), \
+             patch(
+                 "modules.operacao.ui.resolve_mobile_comprovante_dir", return_value=Path(r"Z:\MobileCustom"),
+             ) as mock_mobile_dir, \
+             patch("modules.operacao.ui.render_roll_thumbnail_to_pdf") as mock_render:
+            PXPrintLogsUI._export_roll_thumbnail(
+                app, Path("/x/jpg"), "base", 21.0, 300, 90, generate_normal=False,
+            )
+
+        mock_mobile_dir.assert_called_once_with(r"Z:\MobileCustom", Path("/x/jpg"))
+        args, _ = mock_render.call_args
+        self.assertEqual(args[1], Path(r"Z:\MobileCustom") / "base_miniatura_mobile.pdf")
 
     def test_blank_rodar_dir_skips_generation_without_error_even_with_only_mobile(self):
         app = _make_app()

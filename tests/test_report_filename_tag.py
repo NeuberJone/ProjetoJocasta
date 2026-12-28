@@ -74,6 +74,11 @@ def _make_operacao_app(output: Path, *, export_cfg: dict) -> SimpleNamespace:
         _get_mirror_target_cm=lambda: 17.0, edit_roll_id=None,
         status=status, _last_pdf_path=None, btn_open_comprovante=Mock(),
         var_close_roll_text=Mock(),
+        # Geração do Gabarito, chamada incondicionalmente dentro de
+        # on_export (ver _export_roll_thumbnail em modules/operacao/ui.py)
+        # — sem isso, vira AttributeError, hoje avisado ao operador
+        # (03/12/2026), mas sem relação com o que este teste verifica.
+        _get_thumbnail_target_cm=lambda: 17.0, _export_roll_thumbnail=Mock(),
     )
 
 

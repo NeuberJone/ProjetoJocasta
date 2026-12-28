@@ -1,6 +1,6 @@
 # Nexor (ProjetoJocasta) — Roadmap mestre priorizado
 
-**Atualizado:** 2026-11-13 · **Código-fonte correto:** `NeuberJone/ProjetoJocasta` · **Entrada:** `Nexor.py` · **Versão do código:** `core/version.py = 1.6.41`.
+**Atualizado:** 2026-12-23 · **Código-fonte correto:** `NeuberJone/ProjetoJocasta` · **Entrada:** `Nexor.py` · **Versão do código:** `core/version.py = 1.6.103`.
 
 > Este é o **Nexor Python/Tkinter existente**, não a reconstrução C#/WPF do repositório separado `NeuberJone/Nexor`. O roadmap criado naquele outro repositório **não descreve este código**. Preservar [roadmap de modernização](nexor-modernization-roadmap.md), [estado atual](../architecture/current-state.md), [dívida técnica](../architecture/technical-debt.md) e [CHANGELOG](../../CHANGELOG.md).
 >
@@ -27,11 +27,14 @@
 - [x] Python 3.13 / Tkinter; `Nexor.py`, `core/`, `modules/`, SQLite `printlogs.db` e `Nexor.spec` documentados.
 - [x] Runner isolado de testes, workflow CI Windows/Linux, logging, validação e gravação atômica JSON, PBKDF2 e APIs de backup/diagnóstico SQLite documentados.
 - [x] Smoke isolado da UI (seis páginas, oito temas) e inspeção de build isolado documentados.
-- [~] Divergência documental: `core/version.py` indica **1.6.41**, README e documentação de consolidação ainda mencionam **1.6.39**; alinhar após conferir artefatos.
-- [ ] Executar suíte completa, `compileall`, CI, smoke do executável congelado, build limpo e testes visuais/operacionais em Windows.
-- [ ] Testar backup/restauração de verdade, retenção, corrupção, migrações e falha durante escrita, sempre em bases descartáveis.
-- [ ] Verificar logs sem dados sensíveis, hashes, permissões e política de atualização de dependências.
-- [ ] Não alterar nem migrar bases reais durante auditoria.
+- [x] Divergência documental corrigida (01/12/2026): README alinhado à **1.6.84** real de `core/version.py` (estava preso em 1.6.66).
+- [x] Executado 01/12/2026: suíte isolada (`scripts/run-tests-isolated.py`, bases/AppData sandboxed) com **766 casos, todos OK**; `compileall` de `core/modules/Nexor.py/scripts` limpo; smoke de UI isolado (`scripts/smoke-ui-isolated.py`, seis páginas/oito temas) OK; `dist\Nexor-1.6.84.exe` já existia de um build feito no mesmo dia (11:26, antes do commit 454ef74) e foi iniciado/confirmado rodando nesta máquina em ambiente sandbox (AppData/TEMP isolados), depois finalizado. CI (workflow do repositório) não foi disparado nesta rodada.
+  - **Achado da auditoria:** o `.exe` congelado (PyInstaller onefile) roda como processo bootloader + processo filho separado; `Stop-Process` no processo iniciado mata só o bootloader e deixa o filho (nome igual, PID diferente) rodando e com a pasta `_MEI*` extraída em uso, impedindo limpeza do diretório temporário. Qualquer automação futura que precise encerrar o `.exe` programaticamente (ex.: script de instalação/atualização) precisa encerrar pelo nome do processo, não só pelo PID retornado ao iniciar.
+- [x] **02-03/12/2026, série de correções reais de produção (1.6.85 → 1.6.88, ver `CHANGELOG.md`):** nome duplicado da máquina no comprovante normal; rotação do impressor aplicada por engano ao Gabarito mobile; blocos sintéticos (avanço/"não encontrado") saindo deitados no Gabarito mobile; busca de arte original limitada ao dia exato de impressão (sem olhar pra pastas de dias anteriores onde o operador às vezes arquiva antes — achado real com rolo de produção); pasta do comprovante mobile virou configurável; observação do operador (`Job.observacao`) passou a aparecer na miniatura, abaixo do nome do arquivo; comprovante mobile voltou a ser só PDF (JPG removido, pedido do usuário). Suíte isolada em 780 casos, todos OK; `compileall` limpo; `dist\Nexor-1.6.88.exe` construído e confirmado. Nenhum commit feito ainda — mudanças seguem só no diretório de trabalho até autorização explícita.
+- [x] **23/12/2026, novo tema de comprovante "Mint" (1.6.103, ver `CHANGELOG.md`):** terceiro tema visual do comprovante de fechamento de rolo (Operação/Planejador), ao lado de Clássico e Prisma — mesma arquitetura e dados (`core/mint_report.py`, reaproveita `PrismaReportData`/`_build_prisma_report_data`), paleta/tipografia/layout seguindo o mockup real `Referencia/Rolo.jpg`. Inclui visualização "Mint Dark" (só pré-visualização em tela, nunca PDF/JPG de produção — garantido estruturalmente: `export_pdf`/`export_pdf_continuous` não têm parâmetro `dark`) e modo de impressão econômico (remove preenchimentos coloridos, preserva toda a informação). Configurável em Configurações · Exportação. Suíte isolada em **861 casos, todos OK** (34 novos em `tests/test_mint_report.py`); `compileall` limpo; amostras reais de PDF/JPG (normal, resumido, espelhado, econômico, preview dark) em `build/mint-samples/`. Nenhum commit feito — mudanças seguem só no diretório de trabalho, por instrução explícita do usuário de não rodar nenhum comando git nesta tarefa.
+- [ ] Testar backup/restauração de verdade, retenção, corrupção, migrações e falha durante escrita, sempre em bases descartáveis — cobertura automatizada já existe e passou (`tests/test_backup_restore_drill.py`, incluída nos 766 casos acima); fica pendente só o ensaio manual com SMB/rede real.
+- [x] Logs e hashes verificados por leitura de código (01/12/2026): `core/logging_config.py` sanitiza exceções (sem mensagem/locais/segredos, só tipo + errno/sqlite_errorcode) e todo chamador de `log_exception` no repositório usa mensagem fixa, sem interpolar nomes de arquivo/pedido/operador; `core/passwords.py` confirma PBKDF2-HMAC-SHA256 com salt e migração de SHA1 legado só após autenticação correta. SHA1 usado em `core/order_pdfs.py`/`core/print_pattern.py`/`core/printlogs_db.py` é só identidade/dedup de conteúdo, não segredo. Permissões de arquivo (ACL/chmod) não são definidas explicitamente em nenhum lugar — depende do padrão do perfil Windows/SMB; sem mudança nesta rodada. Política de atualização de dependências permanece sem hashes/pinning reforçado, como já registrado em [dívida técnica](../architecture/technical-debt.md).
+- [x] Nenhuma base real foi alterada ou migrada durante esta auditoria — testes e smoke correram só em sandboxes descartáveis (`build/test-runs`, `build/ui-smoke`, pasta temporária apagada após o smoke do `.exe`).
 
 ## 1 — P0: preservar e estabilizar módulos existentes
 
@@ -66,20 +69,24 @@
 
 ## 3 — P1: ingestão Neo + JetPrime/PrintXP
 
-- [ ] Inventariar formatos reais dos logs JetPrime/PrintXP (uso, tinta, tempos), com exemplos anonimizados.
-- [ ] Separar parsers por fonte e manter origem bruta e versão de parser.
-- [ ] Importação incremental/idempotente por arquivo e registro, com estado de leitura e tolerância a arquivo ainda sendo escrito.
-- [ ] Mapear máquina por identificadores confiáveis, com revisão de ambiguidades.
-- [ ] Receber arquivos sincronizados de pastas locais/rede, sem acoplar o domínio à unidade mapeada.
-- [ ] Manter dados Neo originais e compatibilidade dos rolos históricos.
+> **Esta seção estava desatualizada (corrigida 01/12/2026)**: marcava tudo como `[ ]`, mas boa parte já está implementada e validada contra dados reais de produção — ver `modules/operacao/m1_check.py`, `modules/operacao/print_check.py`, `modules/operacao/parser.py` e o `CHANGELOG.md` (entradas de 11-23/11/2026).
+
+- [x] Formatos reais já inventariados e documentados em código: log por-arquivo (JetPrime/Mimaki, seções `[General]`/`[Costs]`/`[N]`, inclusive ink `InkML`/`KDots`) e log diário físico da M1 (RIP, formato chinês, encoding `gb18030`, campos `作业ID`/`作业状态`/`错误码`). Validado contra 163 logs diários (~9 meses, 10.140 lotes) e 277 logs por-arquivo reais do usuário — ver docstrings de `m1_check.py`/`print_check.py`. Os exemplos reais usados ficam só localmente em `Referencia/` (pasta no `.gitignore`, nomes de pedido reais, não anonimizados) — nenhum exemplo anonimizado foi preparado para compartilhamento fora da máquina do usuário.
+- [~] Parsers já separados por fonte (`parser.py` = log por-arquivo da Operação; `m1_check.py` = log diário físico M1; `print_check.py` = impressão incompleta via `[Costs]`) e cada exportação grava `app_version` + `source_hash` do conteúdo (`core/printlogs_db.py`). Falta: versionar o PARSER em si (hoje só a versão do app fica gravada) e guardar/rastrear o arquivo de log bruto original, não só o resultado já interpretado.
+- [~] Importação já é idempotente por conteúdo: `import_log_files` (`parser.py`) pula arquivo já importado (`already_imported`) ou com métrica inválida (`skipped_invalid`), e duplicidade entre rolos **avisa, nunca bloqueia** silenciosamente (consistente com a regra já adotada no projeto). Falta validar explicitamente a tolerância a um arquivo ainda sendo escrito pelo RIP no momento da importação (sem caso real documentado desse cenário específico).
+- [x] Máquina mapeada por identificador confiável: `find_printer_by_computer_name` (`core/printers.py`), a partir do `ComputerName` do próprio log — não por pasta/caminho.
+- [x] Arquivos chegam de pastas locais/rede configuráveis por caminho (ex.: `Z:\...`), sem acoplamento a uma letra de unidade fixa — já é só um caminho configurado em Impressoras.
+- [x] Dados Neo originais e compatibilidade histórica preservados — nenhuma migração destrutiva encontrada; `_OPERACAO_MODULE_NAMES` continua reconhecendo rolos exportados antes do rebrand pra Nexor (`payload["module"] = "PXPrintLogs"`).
 
 ## 4 — P1: métricas e conciliação
 
-- [ ] Cruzar eventos Neo (por impressão) com JetPrime/PrintXP (por intervalos/consumo) sem presumir correspondência 1:1.
-- [ ] Distinguir produção válida, erro, reposição, altura impressa, espaço, consumo operacional, tempo ativo/parado e tinta.
-- [ ] Fórmulas documentadas para eficiência mecânica/útil, velocidade média (m/min), perdas e divergências.
-- [ ] Rastrear cada número até os registros originais; marcar incerteza e dados ausentes.
-- [ ] Painel por máquina M1/M2, período, tecido, rolo e operador apenas após conciliação confiável.
+> **Também corrigida 01/12/2026** — ver `core/printlogs_db.py:compute_machine_metrics`/`reconcile_planned_vs_logged`, `modules/registros/ui.py` (aba "Métricas"/"Reconciliação") e `modules/operacao/m1_check.py`/`print_check.py`.
+
+- [x] Cruzamento Neo × log físico já evita 1:1: `m1_check.find_physical_job` casa por fila FIFO (lote físico só é resolvido quando tem resultado, nunca pula um lote preso) — explicitamente desenhado pra não presumir correspondência 1 arquivo = 1 lote. `reconcile_planned_vs_logged` cruza, por outro eixo, o estimado pelo Planejador (pixels/DPI) com o medido pela Operação (log real), por par pedido/tecido.
+- [~] Distingue produção válida (`STATUS_OK`), erro de impressão (`STATUS_ERROR`), impressão incompleta (`print_check`, por `PrintHeightMM` vs `HeightMM`), espaço/avanço (`is_gap`) e tempo (fila→resultado, `extract_speed_samples`). Falta: tinta (`InkML`/`KDots` já vêm no log por-arquivo, mas nunca são lidos/exibidos em nenhuma tela) e uma distinção explícita de tempo ativo vs parado (hoje é só fila+impressão somados).
+- [~] Velocidade média (m/min) já é calculada a partir de logs reais (`extract_speed_samples`, usada em "Detectar velocidade de log(s)"), mas é uma ferramenta de configuração de impressora, não um indicador de eficiência/perdas documentado; não há fórmula de eficiência mecânica nem de perdas.
+- [x] Rastreabilidade: `M1CheckResult.detail` sempre cita lote/horário/código; estados "sem correspondência"/"formato não reconhecido" marcam incerteza explicitamente em vez de inventar um número.
+- [~] Painel por máquina existe (`compute_machine_metrics`, filtra por período, soma metragem/avanço/duração por máquina, nunca mistura Planejador com Operação) e Registros tem abas "Métricas" e "Reconciliação" — mas a quebra é por máquina+período, ainda sem dimensão própria de tecido/rolo/operador na mesma tela.
 
 ## 5 — P1: arquitetura modular, sem reescrita prematura
 
@@ -129,6 +136,8 @@
 
 ## Próximas três entregas recomendadas
 
-**A — Auditoria 1.6.41:** validar versão, testes, build, dados, backups e compartilhamento SMB.  
-**B — Importação incremental:** Neo + JetPrime/PrintXP com identidade, rastreabilidade e idempotência.  
-**C — Conciliação:** métricas verificáveis por máquina e distinção entre impressão, espaço, erro e reposição.
+**Atualizado 01/12/2026** — A, B e C originais (1.6.41) já avançaram bastante (ver itens 0/3/4 acima); as entregas abaixo substituem as anteriores.
+
+**A — Rede/SMB (item 2):** inventariar estações que escrevem no mesmo `printlogs.db`, testar concorrência/perda de rede em ambiente descartável e decidir a política de acesso — nenhum bullet do item 2 está feito ainda, é o maior risco P0 em aberto.
+**B — Homologação com arquivos reais (item 1):** os "[~]" de Operação/Planejador/Registros (undo, falhas parciais, histórico grande) continuam exigindo um ensaio guiado com o usuário, operando a tela de verdade — não é algo que dá para fechar só por auditoria de código.
+**C — Fechar as lacunas reais do item 4:** tinta (`InkML`/`KDots`) parseada mas nunca exibida, e nenhuma fórmula de eficiência/perdas documentada — ambos pequenos, bem localizados, e com dados reais já disponíveis em `Referencia/` para validar.

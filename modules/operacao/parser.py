@@ -23,6 +23,7 @@ from .models import Job, Block, PedidoSummary
 from .m1_check import STATUS_ERROR as _M1_STATUS_ERROR
 from .m1_check import STATUS_UNKNOWN_FORMAT as _M1_STATUS_UNKNOWN_FORMAT
 from .m1_check import check_job as _m1_check_job
+from .m1_check import clear_cache as _m1_clear_cache
 from .paths import sanitize_filename, versioned_path
 from .print_check import check_completeness
 
@@ -41,6 +42,13 @@ _RE_TRAILING_EXT = re.compile(r"\.[A-Za-z0-9]{2,5}$")
 # Parênteses no fim do nome são controle de separação (ex.: "(Argentina)", "(Brasil)", "(13)"),
 # não fazem parte da identidade do pedido — "Salum 12 (Argentina)" e "Salum 12 (Brasil)" são o mesmo pedido.
 _RE_TRAILING_PAREN = re.compile(r"\s*\([^)]*\)\s*$")
+
+# 1º campo do documento ("<1º campo> - <tecido>[ - <pedido>]") — data de
+# Pedido ("09-11", hífen sempre colado, sem espaço, de propósito) ou
+# iniciais+número de Reposição (ex.: "N1", "NJ15", mesmo padrão de
+# _RE_OPERATOR_CODE). Usado só pra achar o separador logo depois dele (ver
+# _normalize_leading_separator) — nunca mexe em nenhum outro "-" do nome.
+_RE_LEADING_SEGMENT = re.compile(r"^\s*((?:\d{1,2}-\d{1,2})|(?:[A-Za-z]+\s*\d+))\s*-\s*")
 
 
 def parse_datetime(s: str) -> Optional[datetime]:
@@ -70,13 +78,43 @@ def _strip_trailing_parens(raw: str) -> tuple[str, bool]:
     return raw, had_paren
 
 
+def _normalize_leading_separator(doc: str) -> str:
+    """Corrige o espaço faltando ao redor do "-" logo depois do 1º campo
+    do documento (data de Pedido ou código de Reposição, ver
+    _RE_LEADING_SEGMENT) — achado do usuário, 15/12/2026: operadores às
+    vezes digitam "L1- dryfit" ou "L2-ELASTANO" em vez de "L3 - CACHARREL"
+    (faltando o espaço antes e/ou depois do hífen). Sem isso, `split(" -
+    ")` (usado por fabric_from_document/pedido_from_document/
+    operator_code_from_document) trata o nome inteiro como um campo só —
+    o tecido e o pedido se perdem por completo, não só saem errados.
+
+    Mexe SÓ nesse 1º separador — nunca em nenhum outro "-" do nome (a
+    data interna, ex.: "09-11", continua exatamente como está; qualquer
+    hífen dentro do nome do tecido ou do pedido, idem)."""
+    doc = doc or ""
+    m = _RE_LEADING_SEGMENT.match(doc)
+    if not m:
+        return doc
+    first = m.group(1).strip()
+    return f"{first} - {doc[m.end():]}"
+
+
+def _split_document_parts(doc: str) -> List[str]:
+    """`doc.split(" - ")`, corrigindo antes o 1º separador quando faltou o
+    espaço (ver _normalize_leading_separator) — usado por
+    fabric_from_document/pedido_from_document/operator_code_from_document,
+    que dependem todas do mesmo formato "<1º campo> - <tecido>[ -
+    <pedido>]"."""
+    return [p.strip() for p in _normalize_leading_separator(doc).split(" - ")]
+
+
 def fabric_from_document(doc: str, fabrics_map: Optional[Dict[str, FabricEntry]] = None) -> str:
     """Nome do tecido extraído do documento — se `fabrics_map` for passado
     (cadastro de 'Tecidos e variações'), o nome extraído é canonicalizado por
     ele, de forma que aliases do mesmo tecido (ex.: "Dryfit", "Dry Fit",
     "Drifit") sejam sempre agrupados sob o mesmo nome, em vez de aparecerem
     como tecidos diferentes só porque o arquivo foi nomeado de outro jeito."""
-    parts = [p.strip() for p in (doc or "").split(" - ")]
+    parts = _split_document_parts(doc or "")
     if len(parts) >= 2 and parts[1].strip():
         fabric = _RE_TRAILING_EXT.sub("", parts[1].strip()).strip()
         fabric, _ = _strip_trailing_parens(fabric)
@@ -92,7 +130,7 @@ def fabric_from_document(doc: str, fabrics_map: Optional[Dict[str, FabricEntry]]
 
 
 def pedido_from_document(doc: str) -> str:
-    parts = [p.strip() for p in (doc or "").split(" - ")]
+    parts = _split_document_parts(doc or "")
     if len(parts) < 3:
         return "DESCONHECIDO"
 
@@ -121,7 +159,7 @@ def operator_code_from_document(doc: str) -> str:
     'NJ2 - Tactel') — só quando o primeiro segmento do documento é
     iniciais + número (formato de Reposição). Em outros formatos (ex.:
     Pedido, que começa com uma data) não há operador, e a função retorna ""."""
-    parts = [p.strip() for p in (doc or "").split(" - ")]
+    parts = _split_document_parts(doc or "")
     if not parts:
         return ""
     first = _RE_TRAILING_EXT.sub("", parts[0].strip()).strip()
@@ -393,6 +431,16 @@ def build_auto_gap_job(job: Job) -> Optional[Job]:
 
 
 def build_blocks(jobs: List[Job], machine: str) -> List[Block]:
+    """Agrupa jobs consecutivos (mesma ordem do comprovante, `end_time`
+    decrescente) por tecido num só Block — exceto ESPAÇO, que NUNCA
+    agrupa com o próximo job, nem quando ele também é ESPAÇO (pedido do
+    usuário, 04/12/2026: "Em Resumo (ordem do rolo) os espaços não devem
+    ser agrupados, se tem 2 espaços seguidos na ordem deve mostrar os
+    dois um abaixo do outro") — cada avanço é um evento físico separado;
+    somar dois avanços seguidos num único "Total (m)"/"Arquivos" no
+    Resumo escondia que houve dois avanços distintos, como se fosse um
+    só maior. Vale pro Clássico E pro Prisma (`_build_prisma_report_data`
+    usa os mesmos `blocks` pro Resumo)."""
     jobs_sorted = sorted(jobs, key=lambda j: j.end_time, reverse=True)
 
     blocks: List[Block] = []
@@ -405,7 +453,7 @@ def build_blocks(jobs: List[Job], machine: str) -> List[Block]:
             current_jobs = [j]
             continue
 
-        if j.fabric == current_fabric:
+        if j.fabric == current_fabric and not j.is_gap:
             current_jobs.append(j)
         else:
             blocks.append(Block(fabric=current_fabric, machine=machine, Jobs=current_jobs))
@@ -541,6 +589,42 @@ def import_log_files(
                 outcome.sec_unknown_format = True
 
     return outcome
+
+
+def refresh_secondary_check(jobs: List[Job], secondary_log_folder: Optional[str]) -> int:
+    """Refaz o cruzamento com o log adicional (M1, `m1_check.check_job`)
+    pra cada job já importado, sem reler o log .txt por-arquivo original
+    (que não muda) — pedido do usuário, 04/12/2026: "Coloca um botão pra
+    atualizar os logs, ele deverá ler os logs novamente caso tenha sido
+    importado antes de terminar de processar os logs adicionais". Um job
+    importado antes do log diário físico da M1 ter sido completado pra
+    aquele horário (ex.: a impressora ainda estava enviando o lote
+    físico no momento da importação) fica "sem_correspondencia" pra
+    sempre, mesmo depois do log diário ser completado, a menos que seja
+    checado de novo — o que esta função faz, pra TODO job recebido
+    (inclusive ESPAÇO, mesma regra de `import_log_files`).
+
+    `_m1_clear_cache()` é essencial aqui: `m1_check._daily_jobs_for`
+    cacheia o log diário já interpretado por caminho de arquivo, pra não
+    reler o mesmo dia inteiro a cada job — sem limpar esse cache antes,
+    um "atualizar" só devolveria o mesmo resultado já cacheado da
+    importação original, mesmo que o arquivo no disco tenha mudado
+    desde então.
+
+    Devolve quantos jobs tiveram `m1_status`/`m1_detail` MUDADO (pra
+    feedback de quem chama) — nunca lança, mesma filosofia de
+    `m1_check.check_job` (qualquer problema vira um status
+    informativo)."""
+    _m1_clear_cache()
+    sec_folder = (secondary_log_folder or "").strip()
+    changed = 0
+    for job in jobs:
+        res = _m1_check_job(folder=sec_folder, end_time=job.end_time)
+        if res.status != job.m1_status or res.detail != job.m1_detail:
+            changed += 1
+        job.m1_status = res.status
+        job.m1_detail = res.detail
+    return changed
 
 
 def canonicalize_fabric_name(typed: str) -> str:
@@ -740,6 +824,30 @@ def resolve_mirror_jpg_path(
     return versioned_path(out_jpg_dir / f"{base_name}.jpg")
 
 
+MOBILE_SUBDIR_NAME = "Mobile"
+
+
+def resolve_mobile_comprovante_dir(configured_dir: str, default_dir: Path) -> Path:
+    """Pasta do comprovante mobile (PDF) e do Gabarito mobile (PDF, ver
+    modules/operacao/ui.py:_export_roll_thumbnail) — os dois arquivos
+    "mobile" do rolo sempre vão pra essa MESMA pasta, nunca cada um na
+    sua. `configured_dir` vem de
+    `load_export_cfg()["mobile_comprovante_output_dir"]`.
+
+    Em branco (pedido do usuário, 03/12/2026: "cria uma pasta separada
+    dos comprovantes normais... para os comprovantes e miniaturas
+    mobile" — revertendo o padrão de 02/12/2026, que caía na MESMA pasta
+    dos comprovantes normais): usa a subpasta `MOBILE_SUBDIR_NAME`
+    dentro de `default_dir` (a pasta de PDFs/comprovantes do rolo),
+    criada automaticamente se não existir — nunca mais misturada com os
+    comprovantes normais na mesma pasta. Configurada, usa a pasta
+    informada do mesmo jeito (também criada se não existir)."""
+    configured_dir = (configured_dir or "").strip()
+    folder = Path(configured_dir) if configured_dir else (default_dir / MOBILE_SUBDIR_NAME)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 def resolve_thumbnail_output_path(
     machine: Optional[str],
     default_dir: Path,
@@ -781,20 +889,71 @@ def resolve_thumbnail_output_path(
 
 def build_thumbnail_items(jobs: List[Job], rodar_root: str) -> List[ThumbnailItem]:
     """Monta a lista de itens pra miniatura do rolo (ver
-    core/roll_thumbnail.py) a partir dos Jobs reais da Operação — ordem de
-    impressão (end_time crescente, nunca a ordem de importação, que pode
-    misturar arquivos de pastas/logs diferentes); avanços (`is_gap`) nunca
-    tentam resolver arquivo nenhum, sempre viram espaço em branco."""
+    core/roll_thumbnail.py) a partir dos Jobs reais da Operação — MESMA
+    ordem do comprovante (`end_time` decrescente — mais recente primeiro),
+    nunca a ordem de importação, que pode misturar arquivos de pastas/logs
+    diferentes. Até 03/12/2026 essa função ordenava por `end_time`
+    CRESCENTE (mais antigo primeiro) — achado real do usuário: a ordem da
+    miniatura saía invertida em relação ao comprovante, que sempre usou
+    decrescente (ver `build_blocks`, acima, e o `sorted(... reverse=True)`
+    espelhado em `modules/operacao/exporters.py:export_pdf`/
+    `export_pdf_continuous`). Avanços (`is_gap`) nunca tentam resolver
+    arquivo nenhum, sempre viram espaço em branco. `note` (observação do
+    operador, `Job.observacao`) é passada pra TODO item, avanço incluído —
+    até 03/12/2026 o avanço nunca mostrava observação (não representa um
+    arquivo/pedido de verdade), mas um caso real do usuário (observação
+    posta num avanço, aparecia no comprovante mas não na miniatura)
+    mostrou que isso também precisa aparecer; `_gap_block`
+    (core/roll_thumbnail.py) sabe desenhar essa observação dentro do
+    próprio bloco do avanço.
+
+    `width_m` (largura real do próprio arquivo, `Job.width_mm`) é
+    passada pra todo item que não é avanço — pedido do usuário,
+    04/12/2026: "abaixo do nome do arquivo precisa ter as dimensões
+    daquele arquivo" (ver core/roll_thumbnail.py:_label_band).
+
+    Logo depois de um avanço, se o item seguinte for de verdade (não
+    outro avanço), um `ThumbnailItem.is_fabric_header` sintético é
+    inserido entre os dois — mesmo pedido do usuário: "logo depois de
+    um espaço e antes de começar um tecido, quero um texto... escrito o
+    nome do tecido e o tamanho até o próximo espaço" (ver
+    _fabric_run_total_m abaixo e core/roll_thumbnail.py:
+    _fabric_header_block)."""
     out: List[ThumbnailItem] = []
-    for job in sorted(jobs, key=lambda j: j.end_time):
+    jobs_sorted = sorted(jobs, key=lambda j: j.end_time, reverse=True)
+    for idx, job in enumerate(jobs_sorted):
         artwork_path = (
             None if job.is_gap
             else resolve_artwork_path(rodar_root, job.document, job.end_time, job.tipo)
         )
         out.append(ThumbnailItem(
             label=job.document, length_m=job.real_m, artwork_path=artwork_path, is_gap=job.is_gap,
+            note=job.observacao, width_m=0.0 if job.is_gap else job.width_mm / 1000.0,
         ))
+
+        if job.is_gap:
+            next_job = jobs_sorted[idx + 1] if idx + 1 < len(jobs_sorted) else None
+            if next_job is not None and not next_job.is_gap:
+                out.append(ThumbnailItem(
+                    label=next_job.fabric,
+                    length_m=_fabric_run_total_m(jobs_sorted, idx + 1),
+                    is_fabric_header=True,
+                ))
     return out
+
+
+def _fabric_run_total_m(jobs_sorted: List[Job], start_idx: int) -> float:
+    """Soma `real_m` da corrida de itens consecutivos (mesmo `fabric`,
+    nenhum avanço) a partir de `start_idx`, até o próximo avanço ou o
+    fim da lista — usada só pra rotular o cabeçalho sintético inserido
+    logo depois de um avanço (ver build_thumbnail_items)."""
+    fabric = jobs_sorted[start_idx].fabric
+    total = 0.0
+    i = start_idx
+    while i < len(jobs_sorted) and not jobs_sorted[i].is_gap and jobs_sorted[i].fabric == fabric:
+        total += jobs_sorted[i].real_m
+        i += 1
+    return total
 
 
 def format_duplicate_message(matches: Dict[tuple, list]) -> str:

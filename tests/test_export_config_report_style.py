@@ -1,4 +1,4 @@
-"""Testes de persistência do campo `report_style` (Clássico/Prisma) em
+"""Testes de persistência do campo `report_style` (Clássico/Prisma/Mint) em
 core/export_config.py — ver [[tests/test_report_filename_tag.py]] pro
 sufixo de nome de arquivo que consome esse valor. Usa o mesmo padrão de
 isolamento de tests/test_config_hardening.py (patch de
@@ -13,6 +13,7 @@ from unittest.mock import patch
 from core import config
 from core.export_config import (
     REPORT_STYLE_CLASSIC,
+    REPORT_STYLE_MINT,
     REPORT_STYLE_PRISMA,
     VALID_REPORT_STYLES,
     load_export_cfg,
@@ -75,8 +76,47 @@ class ReportStyleDefaultsTests(IsolatedExportConfigTest):
 
         self.assertEqual(load_export_cfg()["report_style"], REPORT_STYLE_PRISMA)
 
-    def test_valid_report_styles_are_exactly_classic_and_prisma(self):
-        self.assertEqual(VALID_REPORT_STYLES, {REPORT_STYLE_CLASSIC, REPORT_STYLE_PRISMA})
+    def test_valid_report_styles_are_exactly_classic_prisma_and_mint(self):
+        self.assertEqual(VALID_REPORT_STYLES, {REPORT_STYLE_CLASSIC, REPORT_STYLE_PRISMA, REPORT_STYLE_MINT})
+
+    def test_explicit_mint_choice_persists_across_reload(self):
+        cfg = load_export_cfg()
+        cfg["report_style"] = REPORT_STYLE_MINT
+        save_export_cfg(cfg)
+
+        reloaded = load_export_cfg()
+        self.assertEqual(reloaded["report_style"], REPORT_STYLE_MINT)
+
+
+class MintReportVariantDefaultsTests(IsolatedExportConfigTest):
+    """"mint_preview_theme" (visualização Light/Dark) e "mint_print_mode"
+    (impressão padrão/econômica) — ver core/mint_report.py. Instalações
+    existentes e novas sempre começam em Light/padrão, mesmo padrão de
+    `report_style` acima."""
+
+    def test_fresh_install_defaults_to_light_and_standard(self):
+        cfg = load_export_cfg()
+        self.assertEqual(cfg["mint_preview_theme"], "light")
+        self.assertEqual(cfg["mint_print_mode"], "standard")
+
+    def test_old_config_without_mint_keys_still_resolves_to_defaults(self):
+        module_path = self._module_path()
+        module_path.write_text(
+            json.dumps({"report_style": REPORT_STYLE_MINT}), encoding="utf-8",
+        )
+        cfg = load_export_cfg()
+        self.assertEqual(cfg["mint_preview_theme"], "light")
+        self.assertEqual(cfg["mint_print_mode"], "standard")
+
+    def test_explicit_dark_and_economic_choices_persist_across_reload(self):
+        cfg = load_export_cfg()
+        cfg["mint_preview_theme"] = "dark"
+        cfg["mint_print_mode"] = "economic"
+        save_export_cfg(cfg)
+
+        reloaded = load_export_cfg()
+        self.assertEqual(reloaded["mint_preview_theme"], "dark")
+        self.assertEqual(reloaded["mint_print_mode"], "economic")
 
 
 class ThumbnailWidthDefaultsTests(IsolatedExportConfigTest):

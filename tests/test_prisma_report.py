@@ -634,6 +634,43 @@ class RollNameFooterTests(unittest.TestCase):
         self.assertEqual(full_text.count(f"Rolo: {data.roll_id}"), 1)
         self.assertIn(f"Rolo: {data.roll_id}", last_text)
 
+    def test_prisma_footer_is_left_aligned(self):
+        """Pedido do usuário (05/12/2026): "o nome do rolo que fica na
+        parte debaixo do comprovante está alinhado a direita, coloca
+        alinhado a esquerda" — o rodapé do Prisma usava `drawCentredString`
+        (nunca corrigido junto do Clássico em 22-25/11/2026, ver
+        modules/operacao/exporters.py:_draw_roll_name_footer e
+        tests/test_operacao_exporters_red_highlight.py:
+        test_roll_name_footer_is_left_aligned, o equivalente já corrigido
+        de lá)."""
+        data = _sample_data("full")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "prisma.pdf"
+            page_w, page_h = A4
+            c = canvas.Canvas(str(out_path), pagesize=A4)
+            render_prisma_report_body(c, page_w, page_h, data, mirrored=False, continuous=False)
+            c.save()
+            doc = fitz.open(str(out_path))
+            try:
+                x0 = None
+                for page in doc:
+                    d = page.get_text("dict")
+                    for block in d["blocks"]:
+                        for line in block.get("lines", []):
+                            for span in line["spans"]:
+                                if f"Rolo: {data.roll_id}" in span["text"]:
+                                    x0 = span["bbox"][0]
+                page_w_pt = doc[0].rect.width
+            finally:
+                doc.close()
+
+        self.assertIsNotNone(x0)
+        # Margem esquerda do comprovante é PAGE_MARGIN=40 — bem longe do
+        # centro da página (centralizado colocaria o x0 bem mais pra
+        # direita, perto da metade de `page_w_pt`).
+        self.assertLess(x0, 60)
+        self.assertLess(x0, page_w_pt / 4)
+
 
 def _make_operacao_app(*, export_cfg: dict, printer=None) -> SimpleNamespace:
     status = Mock()
@@ -654,6 +691,13 @@ def _make_operacao_app(*, export_cfg: dict, printer=None) -> SimpleNamespace:
         status=status, _last_pdf_path=None, btn_open_comprovante=Mock(),
         var_close_roll_text=Mock(),
         _pedido_previews={}, _preview_index=None, _preview_vendedores=None,
+        # Geração do Gabarito (ver _export_roll_thumbnail em
+        # modules/operacao/ui.py), chamada incondicionalmente dentro de
+        # on_export — sem isso, o SimpleNamespace nem tem o método,
+        # vira AttributeError e dispara o aviso "Gabarito não
+        # atualizado" (03/12/2026) por um motivo que nada tem a ver com
+        # o que cada teste desta classe realmente verifica.
+        _get_thumbnail_target_cm=lambda: 17.0, _export_roll_thumbnail=Mock(),
     )
 
 
@@ -781,6 +825,56 @@ class OnExportAutoResolvesVendorTests(unittest.TestCase):
 
         warn.assert_not_called()
         self.assertIn("DB ok (roll_id=42)", app.status.configure.call_args.kwargs.get("text", ""))
+
+
+class OnExportThumbnailFailureWarningTests(unittest.TestCase):
+    """Achado real do usuário, 03/12/2026: "quando mandei atualizar o
+    rolo, atualizou só o comprovante, não atualizou a miniatura" — causa
+    raiz confirmada no log real (`nexor.log`): um PermissionError na
+    geração do Gabarito (ex.: arquivo aberto em outro programa) era só
+    logado, nunca avisado ao operador, então o Gabarito ficava
+    desatualizado sem ninguém notar. Agora avisa (`messagebox.
+    showwarning`) sem nunca reportar o fechamento/atualização do rolo em
+    si como falho — o rolo já foi salvo com sucesso antes dessa etapa."""
+
+    def test_thumbnail_generation_failure_warns_without_failing_the_export(self):
+        printer = SimpleNamespace(name="", display_name="M1", jpg_output_dir="", jpg_rotation=0)
+        app = _make_operacao_app(export_cfg={"report_style": "classic"})
+        app._export_roll_thumbnail = Mock(side_effect=PermissionError("arquivo aberto em outro programa"))
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temporary:
+            output = Path(temporary)
+            export_cfg = {"mirror_jpg_dpi": 300, "report_style": "classic"}
+
+            def _fake_export_pdf(path, *args, **kwargs):
+                Path(path).write_bytes(b"pdf")
+
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                for name in ("pdf_dir", "jpg_dir", "temp_dir"):
+                    stack.enter_context(patch("modules.operacao.ui." + name, return_value=output))
+                stack.enter_context(patch("modules.operacao.ui.load_export_cfg", return_value=export_cfg))
+                stack.enter_context(patch("modules.operacao.ui.find_printer_by_display_name", return_value=printer))
+                stack.enter_context(patch("modules.operacao.ui.export_pdf", side_effect=_fake_export_pdf))
+                stack.enter_context(patch("modules.operacao.ui.export_pdf_continuous", side_effect=
+                    lambda path, *args, **kwargs: Path(path).write_bytes(b"mobile pdf")))
+                stack.enter_context(patch("modules.operacao.ui.save_export_transactional", return_value=(42, True)))
+                stack.enter_context(patch("modules.operacao.ui.apply_session_decisions"))
+                stack.enter_context(patch("modules.operacao.ui.messagebox.showinfo"))
+                warn = stack.enter_context(patch("modules.operacao.ui.messagebox.showwarning"))
+                PXPrintLogsUI.on_export(app, "normal")
+
+        warn.assert_called_once()
+        title, message = warn.call_args.args[0], warn.call_args.args[1]
+        self.assertIn("Gabarito", title)
+        self.assertIn("PermissionError", message)
+        # O rolo em si foi salvo com sucesso — a falha é só do Gabarito
+        # (cada chamada a status.configure parte do MESMO texto-base
+        # mockado em status.cget, então "DB ok" e "Gabarito NÃO
+        # atualizado" aparecem em chamadas SEPARADAS, nunca na mesma).
+        status_texts = [c.kwargs.get("text", "") for c in app.status.configure.call_args_list]
+        self.assertTrue(any("DB ok (roll_id=42)" in t for t in status_texts))
+        self.assertTrue(any("Gabarito NÃO atualizado" in t for t in status_texts))
 
 
 if __name__ == "__main__":

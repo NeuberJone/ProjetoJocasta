@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
 
 from core import theme
-from core.export_config import load_export_cfg, report_filename_tag
+from core.export_config import MINT_VIEW_DARK, load_export_cfg, report_filename_tag
 from core.fabrics import canonical_fabric_name, load_fabrics, register_fabric_name
 from core.format import fmt_m
 from core.logging_config import get_logger, log_exception
@@ -63,21 +63,13 @@ _logger = get_logger(__name__)
 # cima disso.
 _MOBILE_THUMB_DPI = 300
 
-# Largura/DPI do comprovante mobile (pedido do usuário, 30/11/2026: JPG
-# contínuo em vez de PDF — mais fácil de abrir/ver no celular do que um
-# PDF, sem precisar de leitor nenhum). Largura próxima da do A4 (~21cm):
-# é texto/tabela, não arte — encolher demais (como no Gabarito mobile)
-# deixaria ilegível.
-_MOBILE_COMPROVANTE_WIDTH_CM = 21.0
-_MOBILE_COMPROVANTE_DPI = 150
-
 from .config import load_cfg
 from .exporters import (
+    export_mint_preview_pdf,
     export_pdf,
     export_pdf_continuous,
     mirror_and_normal_to_jpg_scaled,
     pdf_all_pages_to_jpg_scaled,
-    pdf_first_page_to_jpg_scaled,
 )
 from .m1_check import STATUS_ERROR as M1_STATUS_ERROR
 from .m1_check import STATUS_LABELS as M1_STATUS_LABELS
@@ -104,9 +96,11 @@ from .parser import (
     operator_code_from_document,
     parse_log_txt,
     pedido_from_document,
+    refresh_secondary_check,
     resolve_default_import_dir,
     resolve_mirror_jpg_path,
     resolve_mirror_target_cm,
+    resolve_mobile_comprovante_dir,
     resolve_thumbnail_mobile_target_cm,
     resolve_thumbnail_output_path,
     resolve_thumbnail_target_cm,
@@ -296,6 +290,15 @@ class PXPrintLogsUI(ttk.Frame):
         more_menu.add_separator()
         more_menu.add_command(label="Abrir pasta PDF (comprovantes)", command=self.open_pdf_folder)
         more_menu.add_command(label="Abrir pasta JPG (operação)", command=self.open_jpg_folder)
+        more_menu.add_command(
+            label="Abrir pasta Mobile (comprovante + Gabarito)", command=self.open_mobile_folder,
+        )
+        more_menu.add_separator()
+        # Pré-visualização do tema Mint (seção 13 da especificação) — só
+        # tem efeito visual quando "Estilo do comprovante" está em Mint
+        # (Configurações · Exportação), mas fica sempre disponível no menu,
+        # mesmo padrão de outras ações auxiliares desta lista.
+        more_menu.add_command(label="Pré-visualizar Mint…", command=self.on_preview_mint)
         more_menu.add_separator()
         more_menu.add_command(label="Limpar", command=self.on_clear)
         ttk.Menubutton(top, text="Mais ações ▾", menu=more_menu).grid(
@@ -320,6 +323,18 @@ class PXPrintLogsUI(ttk.Frame):
         ttk.Button(
             top, text="Gerar Gabarito", command=self.on_generate_gabarito,
         ).grid(row=0, column=8, sticky="e", padx=(0, 10))
+
+        # Re-cruza com o log adicional (M1) sob demanda — pedido do usuário
+        # (04/12/2026): "Coloca um botão pra atualizar os logs, ele deverá
+        # ler os logs novamente caso tenha sido importado antes de terminar
+        # de processar os logs adicionais". O log .txt por-arquivo já
+        # importado não é relido (não muda); só a comparação contra o log
+        # diário físico da M1 é refeita (ver parser.refresh_secondary_check),
+        # pro caso desse log diário ter sido completado DEPOIS da
+        # importação original.
+        ttk.Button(
+            top, text="Atualizar logs adicionais", command=self.on_refresh_secondary_logs,
+        ).grid(row=0, column=9, sticky="e", padx=(0, 10))
 
         # Modo do PDF e JPG espelhado são padrões globais definidos em
         # Configurações (Operação e Planejador usam os mesmos); aqui só
@@ -640,6 +655,23 @@ class PXPrintLogsUI(ttk.Frame):
             os.startfile(str(folder))
         except Exception:
             messagebox.showerror("Erro", "Não foi possível abrir a pasta de JPGs.")
+
+    def open_mobile_folder(self):
+        """Pasta do comprovante mobile + Gabarito mobile (pedido do
+        usuário, 03/12/2026) — mesma pasta resolvida por
+        resolve_mobile_comprovante_dir (subpasta "Mobile" separada dos
+        comprovantes normais por padrão, ou a pasta configurada em
+        Configurações · Exportação). Cria a pasta se ainda não existir
+        (ex.: nenhum rolo fechado ainda hoje) — abrir não deveria exigir
+        ter fechado um rolo antes."""
+        try:
+            default_dir = pdf_dir(datetime.now())
+            folder = resolve_mobile_comprovante_dir(
+                str(load_export_cfg().get("mobile_comprovante_output_dir", "") or ""), default_dir,
+            )
+            os.startfile(str(folder))
+        except Exception:
+            messagebox.showerror("Erro", "Não foi possível abrir a pasta mobile.")
 
     def on_open_comprovante(self):
         if not self._last_pdf_path:
@@ -2141,6 +2173,16 @@ class PXPrintLogsUI(ttk.Frame):
     # Duplicidade entre rolos
     # --------------------------
     def _find_cross_roll_duplicates(self) -> dict:
+        # Rolo de teste marcado (ver on_toggle_test_roll) nunca é produção
+        # real — pedido do usuário, 15/12/2026: "Avisos de duplicidade não
+        # precisam aparecer quando rolo teste estiver marcado, pois não são
+        # rolos de produção real". find_pedido_fabric_rolls já exclui rolos
+        # de teste do lado "já impresso" (nunca avisa um rolo real DEPOIS
+        # contra um teste anterior); isso aqui cobre o outro lado — o rolo
+        # de teste ATUAL testando pedido/tecido já impresso de verdade
+        # antes não deve gerar aviso nenhum.
+        if self.var_is_test.get():
+            return {}
         return find_cross_roll_duplicates(self.Jobs, self.mcfg, exclude_roll_id=self.edit_roll_id)
 
     def _format_duplicate_message(self, matches: dict) -> str:
@@ -2211,12 +2253,15 @@ class PXPrintLogsUI(ttk.Frame):
         (pedido do usuário, 30/11/2026) é a pasta de PDFs (comprovantes)
         do rolo, não mais a de JPGs — usada pro Gabarito NORMAL só
         quando a impressora não tem `thumb_output_dir` próprio
-        configurado (ver resolve_thumbnail_output_path). O Gabarito
-        MOBILE (PDF — ver render_roll_thumbnail_to_pdf) SEMPRE vai pra
-        `default_dir`, nunca pra `thumb_output_dir` da impressora (pedido
-        explícito do usuário, 01/12/2026: comprovantes e Gabarito mobile
-        no mesmo esquema de pastas, pra ficar fácil de achar/compartilhar
-        junto do comprovante)."""
+        configurado (ver resolve_thumbnail_output_path), e como base pro
+        Gabarito MOBILE (PDF — ver render_roll_thumbnail_to_pdf), que
+        NUNCA vai pra `thumb_output_dir` da impressora (pedido explícito
+        do usuário, 01/12/2026). O Gabarito mobile vai pra MESMA pasta
+        que o comprovante mobile — `resolve_mobile_comprovante_dir`, uma
+        subpasta "Mobile" dentro de `default_dir` por padrão, separada
+        dos comprovantes/Gabarito normais (pedido do usuário,
+        03/12/2026: "cria uma pasta separada dos comprovantes normais...
+        para os comprovantes e miniaturas mobile")."""
         rodar_root = str(load_export_cfg().get("artwork_rodar_dir", "") or "")
         if not rodar_root.strip():
             return  # recurso não configurado — sem aviso, ver docstring do módulo
@@ -2237,15 +2282,29 @@ class PXPrintLogsUI(ttk.Frame):
                 str(cfg.get("thumb_mobile_width_mode", "custom")),
                 str(cfg.get("thumb_mobile_width_cm_custom", 9.0)),
             )
-            # Sempre em default_dir (nunca em thumb_output_dir da
-            # impressora, diferente do Gabarito normal acima) — pedido do
-            # usuário, 01/12/2026: junto do comprovante, não espalhado
-            # pela pasta própria de cada impressora. "_miniatura_mobile"
-            # (nunca só "_mobile") pra não colidir com o
-            # "{roll}_mobile.pdf" do comprovante mobile, na MESMA pasta.
-            mobile_path = default_dir / f"{sanitize_filename(roll_name)}_miniatura_mobile.pdf"
+            # Nunca em thumb_output_dir da impressora (diferente do
+            # Gabarito normal acima) — pedido do usuário, 01/12/2026:
+            # mesmo esquema de pastas do comprovante mobile, não
+            # espalhado pela pasta própria de cada impressora. Mesma
+            # pasta do comprovante mobile (resolve_mobile_comprovante_dir
+            # — subpasta "Mobile" separada dos comprovantes/Gabarito
+            # normais por padrão, pedido do usuário, 03/12/2026).
+            # "_miniatura_mobile" (nunca só "_mobile") pra não colidir
+            # com o "{roll}_mobile.pdf" do comprovante mobile, na MESMA
+            # pasta.
+            mobile_dir = resolve_mobile_comprovante_dir(
+                str(cfg.get("mobile_comprovante_output_dir", "") or ""), default_dir,
+            )
+            mobile_path = mobile_dir / f"{sanitize_filename(roll_name)}_miniatura_mobile.pdf"
+            # Nunca usa a rotação da impressora (`rotation`, acima) — essa
+            # rotação existe pra orientar o JPG espelhado físico que vai
+            # pra RIP/impressora, e aplicada aqui virava a página do PDF
+            # mobile de pé pra "de lado" (achado do usuário, 02/12/2026: a
+            # miniatura mobile saía na horizontal em vez de vertical). O
+            # Gabarito mobile é só pra leitura humana numa tela de
+            # celular, sempre na orientação natural de cada bloco.
             render_roll_thumbnail_to_pdf(
-                items, mobile_path, target_width_cm=mobile_cm, dpi=_MOBILE_THUMB_DPI, rotation=rotation,
+                items, mobile_path, target_width_cm=mobile_cm, dpi=_MOBILE_THUMB_DPI, rotation=0,
             )
 
     def on_generate_gabarito(self):
@@ -2290,6 +2349,85 @@ class PXPrintLogsUI(ttk.Frame):
         self.status.configure(text=self.status.cget("text") + " | Gabarito gerado")
         messagebox.showinfo("Gabarito gerado", "Miniatura do rolo (Gabarito) gerada com sucesso.")
 
+    def on_refresh_secondary_logs(self):
+        """Botão "Atualizar logs adicionais" (pedido do usuário,
+        04/12/2026: "Coloca um botão pra atualizar os logs, ele deverá
+        ler os logs novamente caso tenha sido importado antes de
+        terminar de processar os logs adicionais"). Não relê nenhum log
+        .txt por-arquivo (eles já foram importados e não mudam) — só
+        refaz o cruzamento de cada job já importado com o log adicional
+        (M1, ver `m1_check.check_job`/`parser.refresh_secondary_check`),
+        pro caso esse log diário físico tenha sido completado/atualizado
+        DEPOIS da importação original (ex.: o operador importou o log
+        por-arquivo pro Nexor antes da impressora terminar de enviar
+        aquele lote físico, e o log diário ainda não tinha a entrada
+        correspondente no momento em que o Nexor checou pela primeira
+        vez — ficava "sem correspondência" pra sempre, sem essa
+        atualização manual)."""
+        if not self.Jobs:
+            messagebox.showinfo("Atualizar logs adicionais", "Nenhum log importado neste rolo ainda.")
+            return
+
+        printer = find_printer_by_display_name(self.machine or "")
+        if not printer or not printer.secondary_log_enabled:
+            messagebox.showinfo(
+                "Atualizar logs adicionais",
+                "A máquina deste rolo não tem verificação de log adicional (M1) configurada "
+                "(ver Configurações · Impressoras).",
+            )
+            return
+
+        changed = refresh_secondary_check(self.Jobs, printer.secondary_log_folder)
+
+        self.blocks = build_blocks(self.Jobs, self.machine or "")
+        self.refresh_blocks()
+        self.on_select_block()
+        plural = "item" if changed == 1 else "itens"
+        self.status.configure(
+            text=f"Logs adicionais atualizados: {changed} {plural} com status mudado."
+        )
+
+    def on_preview_mint(self) -> None:
+        """Pré-visualização do comprovante Mint (seção 13 da especificação)
+        — gera um PDF temporário e abre no visualizador padrão, sem gerar
+        nenhum arquivo de produção (nunca passa por `on_export`/
+        `export_pdf`/`export_pdf_continuous`). Usa Light ou Dark conforme
+        "Mint · Visualização" em Configurações · Exportação — Dark NUNCA é
+        usado pelos botões de exportação de verdade (ver
+        core/mint_report.py e export_mint_preview_pdf)."""
+        if not self.blocks or not self.machine:
+            messagebox.showwarning("Nada para pré-visualizar", "Importe logs primeiro.")
+            return
+        try:
+            roll = self._get_roll_name()
+        except Exception as e:
+            messagebox.showerror(
+                "Número sequencial",
+                f"Não foi possível gerar o número sequencial do rolo.\n\n{type(e).__name__}: {e}",
+            )
+            return
+
+        cfg = load_export_cfg()
+        dark = str(cfg.get("mint_preview_theme", "light")) == MINT_VIEW_DARK
+        mode = self.var_mode.get()
+        printer = find_printer_by_display_name(self.machine or "")
+        printer_full_name = printer.name if printer else ""
+
+        out_path = temp_dir() / f"{sanitize_filename(roll)}_preview_mint.pdf"
+        try:
+            export_mint_preview_pdf(
+                str(out_path), self.blocks, roll, self.machine,
+                mode=mode, pedidos=self.pedidos, printer_name=printer_full_name, dark=dark,
+            )
+        except Exception as e:
+            messagebox.showerror("Pré-visualizar Mint", f"Falha ao gerar a pré-visualização.\n\n{type(e).__name__}: {e}")
+            return
+
+        try:
+            os.startfile(str(out_path))  # noqa: S606 (Windows-only)
+        except Exception:
+            messagebox.showinfo("Pré-visualizar Mint", f"Pré-visualização salva em:\n{out_path}")
+
     def on_export(self, which: str):
         if not self.blocks or not self.machine:
             messagebox.showwarning("Nada para exportar", "Importe logs primeiro.")
@@ -2316,27 +2454,37 @@ class PXPrintLogsUI(ttk.Frame):
         out_jpg_dir = jpg_dir(dt)
         out_temp_dir = temp_dir()
 
-        date_iso = dt.strftime("%Y-%m-%d")
         roll_safe = sanitize_filename(roll)
-        base_name = f"{date_iso}_{self.machine}_{roll_safe}" + (f"_{mode_tag}" if mode_tag else "")
+        # O nome do rolo (`build_roll_name`, core/roll_naming.py) já começa
+        # com a máquina e a data ("M1_N_01-12-2026_0201") — prefixar de novo
+        # com data ISO + máquina aqui só duplicava a máquina no nome do
+        # arquivo (ex.: "2026-12-01_M1_M1_N_01-12-2026_0201", achado do
+        # usuário, 02/12/2026).
+        base_name = roll_safe + (f"_{mode_tag}" if mode_tag else "")
 
         normal_path = str(versioned_path(out_pdf_dir / f"{base_name}.pdf"))
-        # Comprovante mobile (pedido do usuário, 26/11/2026; ganhou também
-        # uma versão JPG em 30/11/2026): mesmas tabelas do comprovante
-        # normal (ver export_pdf_continuous), numa única página contínua,
-        # sem quebra — mais fácil de ler rolando numa tela de celular.
-        # Gera os DOIS formatos (pedido do usuário) a partir do mesmo
-        # conteúdo: o PDF contínuo em si, e uma conversão dele pra uma
-        # única imagem JPG (mesma técnica do JPG espelhado pra impressora,
-        # ver pdf_first_page_to_jpg_scaled) — quem preferir abrir sem
-        # leitor de PDF usa o JPG. Nome = nome do rolo + "_mobile"
-        # (PDF)/"_comprovante_mobile" (JPG) — nenhum dos dois colide com
-        # o "{roll}_miniatura_mobile.pdf" do Gabarito mobile, também
-        # nesta MESMA pasta (ver _export_roll_thumbnail). Nunca
-        # versionados: fechar/atualizar o MESMO rolo sobrescreve os dois
-        # arquivos desse rolo, nunca um "_v2"/"_v3" acumulando por rolo.
-        mobile_path = str(out_pdf_dir / f"{roll_safe}_mobile.pdf")
-        mobile_jpg_path = str(out_pdf_dir / f"{roll_safe}_comprovante_mobile.jpg")
+        # Comprovante mobile (pedido do usuário, 26/11/2026): mesmas
+        # tabelas do comprovante normal (ver export_pdf_continuous), numa
+        # única página contínua, sem quebra — mais fácil de ler rolando
+        # numa tela de celular. Só PDF (pedido do usuário, 02/12/2026:
+        # "os comprovantes mobile pode ser só pdf, não precisa do jpg" —
+        # a versão JPG, de 30/11/2026, foi removida; ver histórico desta
+        # mesma seção no CHANGELOG pra detalhe de como era antes). Nome =
+        # nome do rolo + "_mobile" — não colide com o
+        # "{roll}_miniatura_mobile.pdf" do Gabarito mobile, também nesta
+        # MESMA pasta (ver _export_roll_thumbnail). Nunca versionado:
+        # fechar/atualizar o MESMO rolo sobrescreve o arquivo desse rolo,
+        # nunca um "_v2"/"_v3" acumulando por rolo. Pasta própria
+        # configurável (pedido do usuário, 02/12/2026, Configurações ·
+        # Exportação); em branco (padrão, pedido do usuário, 03/12/2026:
+        # "cria uma pasta separada dos comprovantes normais... para os
+        # comprovantes e miniaturas mobile") usa a subpasta "Mobile"
+        # dentro de out_pdf_dir — nunca mais junto dos comprovantes
+        # normais.
+        mobile_dir = resolve_mobile_comprovante_dir(
+            str(load_export_cfg().get("mobile_comprovante_output_dir", "") or ""), out_pdf_dir,
+        )
+        mobile_path = str(mobile_dir / f"{roll_safe}_mobile.pdf")
         mirror_path = str(self._resolve_mirror_jpg_path(out_jpg_dir, base_name))
         tmp_mirror_pdf = str(out_temp_dir / f"{base_name}.tmp.pdf")
         tmp_normal_pdf = str(out_temp_dir / f"{base_name}.normal.tmp.pdf")
@@ -2489,7 +2637,6 @@ class PXPrintLogsUI(ttk.Frame):
                 "jpg_dir": str(out_jpg_dir),
                 "normal_path": normal_path if which in ("normal", "both") else None,
                 "mobile_path": mobile_path if which in ("normal", "both") else None,
-                "mobile_jpg_path": mobile_jpg_path if which in ("normal", "both") else None,
                 "mirror_path": mirror_path if which in ("mirror", "both") else None,
                 "mirror_width_cm": (target_cm if which in ("mirror", "both") else None),
                 "mirror_dpi": (dpi if which in ("mirror", "both") else None),
@@ -2551,20 +2698,17 @@ class PXPrintLogsUI(ttk.Frame):
             except Exception as e:
                 log_exception(_logger, "Vendor/PDF resolution after export failed", e)
 
-            # Comprovante mobile (pedido do usuário, 26/11/2026; ganhou
-            # também uma versão JPG em 30/11/2026, pedido do usuário: "pode
-            # ter dois jeitos jpg e pdf"): mesmas tabelas do comprovante
-            # normal, renderizadas numa única página contínua (ver
-            # export_pdf_continuous) — essa é a entrega em PDF. A mesma
-            # página também vira uma única imagem JPG (mesma técnica do
-            # JPG espelhado pra impressora, ver pdf_first_page_to_jpg_
-            # scaled), pra quem preferir abrir sem leitor de PDF. Isolado
-            # no próprio try pelo mesmo motivo do bloco acima — o rolo já
-            # foi salvo com sucesso; uma falha aqui nunca pode aparecer
-            # como se o fechamento tivesse falhado — se o PDF já foi
-            # escrito e só a conversão pra JPG falhar, o PDF continua
-            # valendo como entrega. "generate_mobile_comprovante_on_close"
-            # deixa desligar essa geração automática (PDF + JPG juntos).
+            # Comprovante mobile (pedido do usuário, 26/11/2026): mesmas
+            # tabelas do comprovante normal, renderizadas numa única
+            # página contínua (ver export_pdf_continuous) — mais fácil de
+            # ler rolando numa tela de celular. Só PDF (pedido do
+            # usuário, 02/12/2026: "os comprovantes mobile pode ser só
+            # pdf, não precisa do jpg" — a versão JPG, de 30/11/2026, foi
+            # removida). Isolado no próprio try pelo mesmo motivo do
+            # bloco acima — o rolo já foi salvo com sucesso; uma falha
+            # aqui nunca pode aparecer como se o fechamento tivesse
+            # falhado. "generate_mobile_comprovante_on_close" deixa
+            # desligar essa geração automática.
             if which in ("normal", "both") and bool(
                 load_export_cfg().get("generate_mobile_comprovante_on_close", True)
             ):
@@ -2574,20 +2718,20 @@ class PXPrintLogsUI(ttk.Frame):
                         mode=mode, mirrored=False, pedidos=self.pedidos,
                         report_style=report_style, printer_name=printer_full_name,
                     )
-                    pdf_first_page_to_jpg_scaled(
-                        mobile_path, mobile_jpg_path,
-                        target_width_cm=_MOBILE_COMPROVANTE_WIDTH_CM,
-                        dpi=_MOBILE_COMPROVANTE_DPI, quality=90, rotation=0,
-                    )
                 except Exception as e:
                     log_exception(_logger, "Mobile comprovante generation failed", e)
 
             # Miniatura visual do rolo (pedido do usuário, 22/11/2026): ver
             # core/roll_thumbnail.py. Isolado no próprio try pelo mesmo
-            # motivo do bloco acima — nunca pode fazer o fechamento do
-            # rolo parecer ter falhado. "artwork_rodar_dir" vazio (padrão)
-            # desativa a miniatura sem gerar erro nenhum: sem essa pasta
-            # não há como localizar nenhum arquivo original.
+            # motivo do bloco acima — uma falha aqui NUNCA desfaz o
+            # fechamento/atualização do rolo, que já está salvo no banco
+            # — mas, desde 03/12/2026, avisa o operador (messagebox, ver
+            # abaixo) em vez de só logar; antes disso, uma falha (ex.:
+            # miniatura aberta em outro programa) passava batido, sem o
+            # operador notar que o Gabarito ficou desatualizado. "artwork_
+            # rodar_dir" vazio (padrão) desativa a miniatura sem gerar
+            # erro nenhum: sem essa pasta não há como localizar nenhum
+            # arquivo original.
             # "generate_thumbnail_on_close"/"generate_mobile_thumbnail_
             # on_close" (pedido do usuário, 26/11/2026) deixam desligar
             # cada variante (normal/mobile) independente, só na geração
@@ -2605,7 +2749,31 @@ class PXPrintLogsUI(ttk.Frame):
                         generate_normal=gen_normal_thumb, generate_mobile=gen_mobile_thumb,
                     )
                 except Exception as e:
+                    # Achado do usuário, 03/12/2026 ("quando mandei
+                    # atualizar o rolo, atualizou só o comprovante, não
+                    # atualizou a miniatura"): essa falha só ia pro log
+                    # (nexor.log), sem avisar o operador — na prática, um
+                    # PermissionError (arquivo da miniatura aberto em
+                    # outro programa, ex.: visualizador de PDF/imagem) é
+                    # comum aqui, e o rolo já foi salvo com sucesso acima,
+                    # então silencioso deixava o Gabarito ficar
+                    # desatualizado sem ninguém notar. Nunca um erro (o
+                    # fechamento/atualização do rolo em si funcionou) —
+                    # só um aviso, com a mesma saída do botão "Gerar
+                    # Gabarito" pra tentar de novo depois.
                     log_exception(_logger, "Roll thumbnail generation failed", e)
+                    self.status.configure(
+                        text=self.status.cget("text") + " | Gabarito NÃO atualizado"
+                    )
+                    messagebox.showwarning(
+                        "Gabarito não atualizado",
+                        "O rolo foi salvo, mas o Gabarito (miniatura) não pôde ser "
+                        "atualizado.\n\n"
+                        f"{type(e).__name__}: {e}\n\n"
+                        "Se o arquivo da miniatura (JPG ou PDF mobile) estiver aberto em "
+                        "outro programa, feche-o e gere de novo pelo botão \"Gerar "
+                        "Gabarito\".",
+                    )
 
         except Exception as e:
             log_exception(_logger, "Production export database persistence failed", e)

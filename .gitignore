@@ -21,6 +21,9 @@ dist/
 # ===== Editor/OS =====
 .vscode/
 .idea/
+
+# ===== Claude Code (configuração pessoal, nunca compartilhada) =====
+.claude/settings.local.json
 Thumbs.db
 .DS_Store
 

@@ -4,7 +4,7 @@ usuário, 22/11/2026). Usa diretórios temporários e imagens/PDFs sintéticos
 """
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +12,10 @@ import fitz
 from PIL import Image, ImageFont
 
 from core.roll_thumbnail import (
+    ARTWORK_LOOKBACK_DAYS,
+    DIMENSIONS_LINE_HEIGHT_CM,
+    GAP_BLOCK_HEIGHT_CM,
+    NOTE_BAND_HEIGHT_CM,
     REPOSICOES_SUBDIR,
     ThumbnailItem,
     _load_gap_font,
@@ -37,6 +41,16 @@ def _make_pdf(path: Path, *, width: float = 600, height: float = 800) -> None:
         doc.close()
 
 
+def _expected_lookback_folders(root: str, when: datetime) -> list:
+    root_path = Path(root)
+    folders = []
+    for days_back in range(ARTWORK_LOOKBACK_DAYS):
+        day_month = (when - timedelta(days=days_back)).strftime("%d-%m")
+        folders.append(root_path / day_month)
+        folders.append(root_path / REPOSICOES_SUBDIR / day_month)
+    return folders
+
+
 class CandidateArtworkFoldersTests(unittest.TestCase):
     def test_pedido_tries_day_month_folder_then_reposicoes_as_fallback(self):
         """Pedido do usuário (25/11/2026): restringir "Pedido" só à pasta
@@ -45,24 +59,15 @@ class CandidateArtworkFoldersTests(unittest.TestCase):
         "_Reposições" — mesmo problema real já corrigido pros tipos
         custom/vazio em 24/11/2026, agora universal."""
         folders = candidate_artwork_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0), "Pedido")
-        self.assertEqual(folders, [
-            Path(r"Z:\_Rodar") / "21-11",
-            Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "21-11",
-        ])
+        self.assertEqual(folders, _expected_lookback_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0)))
 
     def test_reposicao_tries_day_month_folder_then_reposicoes_as_fallback(self):
         folders = candidate_artwork_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0), "Reposição")
-        self.assertEqual(folders, [
-            Path(r"Z:\_Rodar") / "21-11",
-            Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "21-11",
-        ])
+        self.assertEqual(folders, _expected_lookback_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0)))
 
     def test_unknown_tipo_tries_both_pedido_first(self):
         folders = candidate_artwork_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0), "")
-        self.assertEqual(folders, [
-            Path(r"Z:\_Rodar") / "21-11",
-            Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "21-11",
-        ])
+        self.assertEqual(folders, _expected_lookback_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0)))
 
     def test_fora_do_padrao_also_tries_both_pedido_first(self):
         """Achado real do usuário (24/11/2026): um rolo com itens "Fora do
@@ -72,20 +77,30 @@ class CandidateArtworkFoldersTests(unittest.TestCase):
         diferente de "Reposição". Agora TODO tipo tenta as duas, pedido
         normal antes de reposição."""
         folders = candidate_artwork_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0), "Fora do padrão")
-        self.assertEqual(folders, [
-            Path(r"Z:\_Rodar") / "21-11",
-            Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "21-11",
-        ])
+        self.assertEqual(folders, _expected_lookback_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0)))
 
     def test_custom_rule_tipo_also_tries_both_pedido_first(self):
         folders = candidate_artwork_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0), "Teste")
-        self.assertEqual(folders, [
-            Path(r"Z:\_Rodar") / "21-11",
-            Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "21-11",
-        ])
+        self.assertEqual(folders, _expected_lookback_folders(r"Z:\_Rodar", datetime(2026, 11, 21, 10, 0)))
 
     def test_blank_root_returns_no_candidates(self):
         self.assertEqual(candidate_artwork_folders("", datetime(2026, 11, 21), "Pedido"), [])
+
+    def test_tries_the_previous_six_days_in_order_before_giving_up(self):
+        """Achado do usuário (02/12/2026): o operador organizou a arte de
+        um pedido de verdade na pasta do dia ANTERIOR ao dia em que ele
+        foi impresso (dentro de uma subpasta com o nome do cliente) — a
+        busca precisa tentar os dias anteriores, do mais recente pro mais
+        antigo, não só o dia exato."""
+        when = datetime(2026, 12, 2, 10, 0)
+        folders = candidate_artwork_folders(r"Z:\_Rodar", when, "Pedido")
+        self.assertEqual(len(folders), ARTWORK_LOOKBACK_DAYS * 2)
+        self.assertEqual(folders[0], Path(r"Z:\_Rodar") / "02-12")
+        self.assertEqual(folders[1], Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "02-12")
+        self.assertEqual(folders[2], Path(r"Z:\_Rodar") / "01-12")
+        self.assertEqual(folders[3], Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "01-12")
+        self.assertEqual(folders[-2], Path(r"Z:\_Rodar") / "26-11")
+        self.assertEqual(folders[-1], Path(r"Z:\_Rodar") / REPOSICOES_SUBDIR / "26-11")
 
 
 class ResolveArtworkPathTests(unittest.TestCase):
@@ -141,12 +156,25 @@ class ResolveArtworkPathTests(unittest.TestCase):
         found = resolve_artwork_path(str(self.root), "arte.jpeg", datetime(2026, 11, 21), "Reposição")
         self.assertEqual(found, folder / "arte.jpeg")
 
-    def test_never_matches_a_same_named_file_in_a_different_day_folder(self):
-        wrong_day = self.root / "20-11" / "arte.jpeg"
+    def test_finds_file_left_in_a_previous_days_folder(self):
+        """Achado do usuário (02/12/2026): o operador deixou a arte na
+        pasta do dia ANTERIOR ao dia em que o item foi de fato impresso
+        (dentro de uma subpasta com o nome do cliente) — a busca não pode
+        mais desistir só porque o dia exato não tem o arquivo."""
+        folder = self.root / "01-12" / "WYSER"
+        folder.mkdir(parents=True)
+        _make_jpeg(folder / "arte.jpeg", width=100, height=50)
+
+        found = resolve_artwork_path(str(self.root), "arte.jpeg", datetime(2026, 12, 2), "Pedido")
+        self.assertEqual(found, folder / "arte.jpeg")
+
+    def test_does_not_match_a_file_older_than_the_lookback_window(self):
+        too_old_day = (datetime(2026, 12, 2) - timedelta(days=ARTWORK_LOOKBACK_DAYS))
+        wrong_day = self.root / too_old_day.strftime("%d-%m") / "arte.jpeg"
         wrong_day.parent.mkdir(parents=True)
         _make_jpeg(wrong_day, width=100, height=50)
 
-        found = resolve_artwork_path(str(self.root), "arte.jpeg", datetime(2026, 11, 21), "Pedido")
+        found = resolve_artwork_path(str(self.root), "arte.jpeg", datetime(2026, 12, 2), "Pedido")
         self.assertIsNone(found)
 
     def test_filename_with_bracket_characters_is_matched_literally_not_as_a_glob_pattern(self):
@@ -184,9 +212,11 @@ class BuildRollThumbnailTests(unittest.TestCase):
             target_width_px=100, max_height_px=10_000, dpi=254,
         )
         self.assertEqual(result.width, 100)
-        # 50px da arte + 40px da faixa com o nome do arquivo em cima dela
-        # (LABEL_BAND_HEIGHT_CM 0.4cm a 254dpi — pedido do usuário, 26/11/2026).
-        self.assertEqual(result.height, 90)
+        # 50px da arte + 75px da faixa com o nome do arquivo (40px,
+        # LABEL_BAND_HEIGHT_CM 0.4cm — pedido do usuário, 26/11/2026) e a
+        # linha de comprimento (35px, DIMENSIONS_LINE_HEIGHT_CM 0.35cm —
+        # pedido do usuário, 04/12/2026), a 254dpi.
+        self.assertEqual(result.height, 125)
 
     def test_pdf_artwork_height_follows_its_own_aspect_ratio_not_real_length(self):
         path = self.root / "a.pdf"
@@ -197,7 +227,7 @@ class BuildRollThumbnailTests(unittest.TestCase):
             target_width_px=100, max_height_px=10_000, dpi=254,
         )
         self.assertEqual(result.width, 100)
-        self.assertEqual(result.height, 240)  # 200px da arte + 40px da faixa do nome
+        self.assertEqual(result.height, 275)  # 200px da arte + 75px da faixa (nome + comprimento)
 
     def test_small_artwork_is_shown_once_never_tiled_regardless_of_real_length(self):
         """Achado do usuário (24/11/2026 → revertido em 25/11/2026): uma
@@ -217,11 +247,15 @@ class BuildRollThumbnailTests(unittest.TestCase):
             target_width_px=100, max_height_px=100_000, dpi=254,
         ) as result:
             # Altura é só a da arte real (10px) + a faixa do nome do
-            # arquivo em cima (40px) — nunca repetida pra tentar preencher
-            # os 10m de `length_m`.
-            self.assertEqual(result.size, (100, 50))
-            self.assertEqual(result.getpixel((0, 40)), (255, 0, 0))
-            self.assertEqual(result.getpixel((0, 45)), (10, 20, 30))
+            # arquivo em cima (75px, nome + comprimento) — nunca repetida
+            # pra tentar preencher os 10m de `length_m`.
+            self.assertEqual(result.size, (100, 85))
+            # A própria arte (nunca a faixa do nome, que fica no topo do
+            # jeito que está) sai girada 180 graus (pedido do usuário,
+            # 15/12/2026) — a linha vermelha original (topo da arte, row 0)
+            # cai no FIM do bloco (y=84), não mais logo depois da faixa.
+            self.assertEqual(result.getpixel((0, 75)), (10, 20, 30))
+            self.assertEqual(result.getpixel((0, 84)), (255, 0, 0))
 
     def test_tall_artwork_is_shown_whole_never_cropped_regardless_of_real_length(self):
         """Simétrico ao teste acima: uma arte real mais alta que o
@@ -239,10 +273,12 @@ class BuildRollThumbnailTests(unittest.TestCase):
             [ThumbnailItem(label=path.name, length_m=0.0001, artwork_path=path)],
             target_width_px=100, max_height_px=10_000, dpi=254,
         ) as result:
-            # 40px da arte + 40px da faixa do nome do arquivo em cima dela.
-            self.assertEqual(result.size, (100, 80))
-            self.assertEqual(result.getpixel((0, 40)), (255, 0, 0))
-            self.assertEqual(result.getpixel((0, 79)), (0, 255, 0))
+            # 40px da arte + 75px da faixa do nome do arquivo (nome + comprimento).
+            self.assertEqual(result.size, (100, 115))
+            # Arte girada 180 graus (pedido do usuário, 15/12/2026) — o
+            # que era o topo (vermelho) vira o fim do bloco, e vice-versa.
+            self.assertEqual(result.getpixel((0, 75)), (0, 255, 0))
+            self.assertEqual(result.getpixel((0, 114)), (255, 0, 0))
 
     def test_transparent_artwork_is_composited_on_white(self):
         path = self.root / "transparente.png"
@@ -257,9 +293,11 @@ class BuildRollThumbnailTests(unittest.TestCase):
             target_width_px=100, max_height_px=100, dpi=254,
         ) as result:
             self.assertEqual(result.getpixel((0, 0)), (255, 255, 255))
-            # (20, 20) na arte original — deslocado 40px pra baixo pela
-            # faixa do nome do arquivo em cima dela.
-            self.assertEqual(result.getpixel((20, 60)), (255, 127, 127))
+            # (20, 20) na arte original (100x40) — a arte sai girada 180
+            # graus (pedido do usuário, 15/12/2026), então o pixel cai em
+            # (100-1-20, 40-1-20) = (79, 19), deslocado 75px pra baixo pela
+            # faixa do nome do arquivo em cima dela (nome + comprimento).
+            self.assertEqual(result.getpixel((79, 94)), (255, 127, 127))
 
     def test_palette_transparency_is_composited_on_white(self):
         path = self.root / "paleta.png"
@@ -273,9 +311,11 @@ class BuildRollThumbnailTests(unittest.TestCase):
             target_width_px=100, max_height_px=100, dpi=254,
         ) as result:
             self.assertEqual(result.getpixel((0, 0)), (255, 255, 255))
-            # (20, 20) na arte original — deslocado 40px pra baixo pela
-            # faixa do nome do arquivo em cima dela.
-            self.assertEqual(result.getpixel((20, 60)), (255, 0, 0))
+            # (20, 20) na arte original (100x40) — a arte sai girada 180
+            # graus (pedido do usuário, 15/12/2026), então o pixel cai em
+            # (100-1-20, 40-1-20) = (79, 19), deslocado 75px pra baixo pela
+            # faixa do nome do arquivo em cima dela (nome + comprimento).
+            self.assertEqual(result.getpixel((79, 94)), (255, 0, 0))
 
     def test_corrupt_artwork_keeps_placeholder_and_following_items(self):
         corrupt = self.root / "corrompida.png"
@@ -298,9 +338,10 @@ class BuildRollThumbnailTests(unittest.TestCase):
             # coluna nova.
             self.assertEqual(result.size, (200, 800))
             self.assertEqual(result.getpixel((0, 0)), (120, 120, 120))
-            # Linha 10 da arte válida, na 2ª coluna — deslocada 40px pra
-            # baixo pela faixa do nome do arquivo em cima dela.
-            self.assertEqual(result.getpixel((150, 50)), (255, 0, 0))
+            # Linha 10 da arte válida, na 2ª coluna — deslocada 75px pra
+            # baixo pela faixa do nome do arquivo em cima dela (nome +
+            # comprimento).
+            self.assertEqual(result.getpixel((150, 85)), (255, 0, 0))
 
     def test_items_stack_vertically_in_order(self):
         path_a = self.root / "a.jpeg"
@@ -316,13 +357,14 @@ class BuildRollThumbnailTests(unittest.TestCase):
             target_width_px=100, max_height_px=10_000, dpi=254,
         )
         self.assertEqual(result.width, 100)
-        # (40 faixa + 30 arte) + (40 faixa + 20 arte) + a linha separadora
+        # (75 faixa + 30 arte) + (75 faixa + 20 arte) + a linha separadora
         # entre os dois (SEPARATOR_HEIGHT_CM 0.05cm a 254dpi = 5px) —
         # pedido do usuário (26/11/2026): sem moldura nenhuma, duas artes
         # reais coladas ficavam impossíveis de diferenciar uma da outra,
         # e sem o nome em cima não dava pra saber de qual arquivo cada
-        # pedaço veio.
-        self.assertEqual(result.height, 135)
+        # pedaço veio. Faixa = 40px do nome + 35px do comprimento
+        # (pedido do usuário, 04/12/2026).
+        self.assertEqual(result.height, 205)
 
     def test_separator_line_is_drawn_between_consecutive_items_in_a_column(self):
         """Pedido do usuário (26/11/2026): "separação visual entre as
@@ -344,11 +386,12 @@ class BuildRollThumbnailTests(unittest.TestCase):
         # Nenhuma linha no topo (antes do primeiro item) — (50, 0) cai
         # dentro da própria faixa do nome do arquivo, fundo branco.
         self.assertEqual(result.getpixel((50, 0)), (255, 255, 255))
-        # Primeiro bloco = faixa do nome (40px) + arte (30px) = 70px.
-        # Linha separadora logo abaixo dele (y=70..74, 5px a 254dpi),
-        # antes do segundo bloco (faixa do 2º arquivo) começar em y=75.
-        self.assertEqual(result.getpixel((50, 72)), (0, 0, 0))
-        self.assertEqual(result.getpixel((50, 76)), (255, 255, 255))
+        # Primeiro bloco = faixa do nome (75px, nome + comprimento) + arte
+        # (30px) = 105px. Linha separadora logo abaixo dele (y=105..109,
+        # 5px a 254dpi), antes do segundo bloco (faixa do 2º arquivo)
+        # começar em y=110.
+        self.assertEqual(result.getpixel((50, 107)), (0, 0, 0))
+        self.assertEqual(result.getpixel((50, 112)), (255, 255, 255))
 
     def test_missing_file_becomes_outlined_placeholder_without_failing(self):
         result = build_roll_thumbnail(
@@ -420,11 +463,11 @@ class BuildRollThumbnailTests(unittest.TestCase):
                 ThumbnailItem(label="a.jpeg", length_m=0.006, artwork_path=path),
                 ThumbnailItem(label="a.jpeg", length_m=0.006, artwork_path=path),
             ],
-            target_width_px=100, max_height_px=100, dpi=254,  # 60+60=120 > 100 -> quebra
+            target_width_px=100, max_height_px=100, dpi=254,  # cada bloco (75+60=135) já > 100 -> quebra
         )
         self.assertEqual(result.width, 200)  # duas colunas
-        # cada coluna com 1 item só: 40px da faixa do nome + 60px da arte.
-        self.assertEqual(result.height, 100)
+        # cada coluna com 1 item só: 75px da faixa (nome + comprimento) + 60px da arte.
+        self.assertEqual(result.height, 135)
 
     def test_single_item_taller_than_limit_is_never_split(self):
         path = self.root / "a.jpeg"
@@ -435,8 +478,9 @@ class BuildRollThumbnailTests(unittest.TestCase):
             target_width_px=100, max_height_px=100, dpi=254,
         )
         self.assertEqual(result.width, 100)  # uma coluna só
-        # item inteiro (150px) + faixa do nome (40px), mesmo excedendo o limite.
-        self.assertEqual(result.height, 190)
+        # item inteiro (150px) + faixa do nome (75px, nome + comprimento),
+        # mesmo excedendo o limite.
+        self.assertEqual(result.height, 225)
 
     def test_decode_failure_after_a_successful_dimension_peek_keeps_the_planned_height(self):
         """A 1ª passada (layout) só lê as DIMENSÕES do arquivo — se a
@@ -446,7 +490,7 @@ class BuildRollThumbnailTests(unittest.TestCase):
         layout, nunca o tamanho padrão (NOT_FOUND_BLOCK_HEIGHT_CM) —
         senão desalinharia o resto da coluna."""
         path = self.root / "a.jpeg"
-        _make_jpeg(path, width=100, height=60)  # label(40) + arte(60) = 100px a 254dpi
+        _make_jpeg(path, width=100, height=60)  # label(75) + arte(60) = 135px a 254dpi
 
         with patch(
             "core.roll_thumbnail._open_artwork_image", side_effect=RuntimeError("boom"),
@@ -456,8 +500,8 @@ class BuildRollThumbnailTests(unittest.TestCase):
                 target_width_px=100, max_height_px=10_000, dpi=254,
             )
 
-        # Altura planejada (100px), não os 800px do placeholder padrão.
-        self.assertEqual(result.height, 100)
+        # Altura planejada (135px), não os 800px do placeholder padrão.
+        self.assertEqual(result.height, 135)
 
     def test_never_holds_more_than_one_decoded_artwork_in_memory_at_once(self):
         """O motivo real de existir a 1ª passada (ver docstring do
@@ -639,13 +683,13 @@ class RenderRollThumbnailToPdfTests(unittest.TestCase):
             self.assertEqual(doc.page_count, 2)
             # target_width_cm=10cm a 254dpi = 1000px de largura — a arte
             # 100x30 escala 10x (pra bater a largura), virando 300px de
-            # altura; + 40px da faixa do nome = 340px, convertido pra
-            # pontos (72/254 por px).
+            # altura; + 75px da faixa do nome (nome + comprimento) =
+            # 375px, convertido pra pontos (72/254 por px).
             page1 = doc.load_page(0)
-            self.assertAlmostEqual(page1.rect.height, 340 * 72 / 254, delta=1)
-            # Arte 100x20 escala pra 200px de altura; + 40px da faixa.
+            self.assertAlmostEqual(page1.rect.height, 375 * 72 / 254, delta=1)
+            # Arte 100x20 escala pra 200px de altura; + 75px da faixa.
             page2 = doc.load_page(1)
-            self.assertAlmostEqual(page2.rect.height, 240 * 72 / 254, delta=1)
+            self.assertAlmostEqual(page2.rect.height, 275 * 72 / 254, delta=1)
 
     def test_gap_and_missing_file_become_their_own_pages_without_failing(self):
         out = self.root / "miniatura_mobile.pdf"
@@ -661,6 +705,53 @@ class RenderRollThumbnailToPdfTests(unittest.TestCase):
         self.assertTrue(out.exists())
         with fitz.open(str(out)) as doc:
             self.assertEqual(doc.page_count, 2)
+
+    def test_missing_file_page_is_always_portrait(self):
+        """Achado do usuário (02/12/2026): com a largura do Gabarito
+        mobile (9-12cm) bem menor que a altura fixa de sempre desse
+        bloco sintético (NOT_FOUND_BLOCK_HEIGHT_CM=8cm, pensada pro
+        Gabarito NORMAL, onde o bloco é só um trecho dentro de uma
+        coluna bem mais alta), a página saía mais larga que alta
+        (deitada) — ao contrário de toda arte real encontrada, que
+        normalmente sai em pé. Confirma que a página sai sempre em pé
+        (altura > largura), qualquer que seja a largura configurada.
+        Vale só pro "Arquivo não encontrado" — avanço/ESPAÇO e cabeçalho
+        de tecido passaram a ter proporção própria, de propósito
+        deitada (ver test_gap_and_fabric_header_pages_are_intentionally_
+        landscape, pedido do usuário, 04/12/2026)."""
+        out = self.root / "miniatura_mobile.pdf"
+
+        render_roll_thumbnail_to_pdf(
+            [ThumbnailItem(label="sumiu.jpeg", length_m=1.0, artwork_path=None)],
+            out, target_width_cm=9.0, dpi=150,
+        )
+
+        with fitz.open(str(out)) as doc:
+            page = doc.load_page(0)
+            self.assertGreater(page.rect.height, page.rect.width)
+
+    def test_gap_and_fabric_header_pages_are_intentionally_landscape(self):
+        """Pedido do usuário, 04/12/2026: "O retângulo da miniatura do
+        espaço está muito grande, hoje ele está 0,09x0,12m [altura
+        imposta pelo mínimo "em pé" de antes, 1,3x a largura de 9cm],
+        faz ele na proporção de 0,09x0,05m, o tecido pode ter a
+        proporção de 0,09x0,02m" — as duas larguras (9cm) são maiores
+        que as alturas pedidas (5cm/2cm), então as páginas saem DEITADAS
+        de propósito, ao contrário do resto (ver teste acima)."""
+        out = self.root / "miniatura_mobile.pdf"
+
+        render_roll_thumbnail_to_pdf(
+            [
+                ThumbnailItem(label="avanço", length_m=2.0, artwork_path=None, is_gap=True),
+                ThumbnailItem(label="DRYFIT", length_m=5.0, is_fabric_header=True),
+            ],
+            out, target_width_cm=9.0, dpi=150,
+        )
+
+        with fitz.open(str(out)) as doc:
+            self.assertEqual(doc.page_count, 2)
+            for page in doc:
+                self.assertGreater(page.rect.width, page.rect.height)
 
     def test_never_holds_more_than_one_decoded_artwork_in_memory_at_once(self):
         """Mesma garantia de build_roll_thumbnail (ver docstring do
@@ -712,6 +803,255 @@ class RenderRollThumbnailToPdfTests(unittest.TestCase):
 
         self.assertFalse(out.exists())
         self.assertFalse(out.with_name(out.name + ".tmp").exists())
+
+
+class ThumbnailNoteTests(unittest.TestCase):
+    """Observação do operador (`ThumbnailItem.note`, pedido do usuário,
+    02/12/2026: "seria bom também as anotações e observações de cada
+    arquivo aparecerem na miniatura abaixo do nome do arquivo em
+    questão"; reforçado em 03/12/2026 pra também valer no avanço/ESPAÇO
+    e ficar mais aparente) — cobre Gabarito normal (build_roll_thumbnail)
+    e mobile (render_roll_thumbnail_to_pdf), com arte encontrada, "não
+    encontrado" e avanço/ESPAÇO."""
+
+    def setUp(self):
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp_dir.cleanup)
+        self.root = Path(self._tmp_dir.name)
+
+    def test_note_adds_extra_height_to_the_label_band_in_the_normal_gabarito(self):
+        path = self.root / "a.jpeg"
+        _make_jpeg(path, width=200, height=100)  # 2:1 -> 100px de altura numa largura de 100px
+
+        without_note = build_roll_thumbnail(
+            [ThumbnailItem(label="a.jpeg", length_m=0.003, artwork_path=path)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        with_note = build_roll_thumbnail(
+            [ThumbnailItem(label="a.jpeg", length_m=0.003, artwork_path=path, note="papel manchou aqui")],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+
+        # NOTE_BAND_HEIGHT_CM (0.4cm) a 254dpi = 40px extras, só pela
+        # observação, nada mais muda (mesma arte, mesma largura).
+        expected_extra_px = max(1, int(round(NOTE_BAND_HEIGHT_CM / 2.54 * 254)))
+        self.assertEqual(with_note.height - without_note.height, expected_extra_px)
+        self.assertEqual(with_note.width, without_note.width)
+
+    def test_note_appears_on_a_not_found_block_in_the_normal_gabarito(self):
+        """Mesmo sem arte real pra mostrar, a observação continua
+        valendo — não precisa de arquivo nenhum pra existir."""
+        result = build_roll_thumbnail(
+            [ThumbnailItem(
+                label="sumiu.jpeg", length_m=1.0, artwork_path=None, note="confirmar com o cliente",
+            )],
+            target_width_px=200, max_height_px=10_000, dpi=150,
+        )
+        self.assertGreater(result.width, 0)
+        self.assertGreater(result.height, 0)
+
+    def test_note_adds_extra_page_height_in_the_mobile_gabarito(self):
+        path_a = self.root / "a.jpeg"
+        path_b = self.root / "b.jpeg"
+        _make_jpeg(path_a, width=100, height=30)
+        _make_jpeg(path_b, width=100, height=30)
+        out = self.root / "miniatura_mobile.pdf"
+
+        render_roll_thumbnail_to_pdf(
+            [
+                ThumbnailItem(label="a.jpeg", length_m=0.003, artwork_path=path_a),
+                ThumbnailItem(label="b.jpeg", length_m=0.003, artwork_path=path_b, note="rasgou na borda"),
+            ],
+            out, target_width_cm=10.0, dpi=254,
+        )
+
+        with fitz.open(str(out)) as doc:
+            self.assertEqual(doc.page_count, 2)
+            page_without_note = doc.load_page(0)
+            page_with_note = doc.load_page(1)
+            self.assertGreater(page_with_note.rect.height, page_without_note.rect.height)
+
+    def test_note_does_not_break_a_not_found_page_in_the_mobile_gabarito(self):
+        out = self.root / "miniatura_mobile.pdf"
+
+        render_roll_thumbnail_to_pdf(
+            [ThumbnailItem(label="sumiu.jpeg", length_m=1.0, artwork_path=None, note="conferir pedido")],
+            out, target_width_cm=9.0, dpi=150,
+        )
+
+        with fitz.open(str(out)) as doc:
+            self.assertEqual(doc.page_count, 1)
+
+    def test_note_does_not_break_a_gap_page_in_the_mobile_gabarito(self):
+        """Mesmo achado real de 03/12/2026 (observação num avanço/ESPAÇO),
+        só que no Gabarito mobile — uma página só, sem quebrar."""
+        out = self.root / "miniatura_mobile.pdf"
+
+        render_roll_thumbnail_to_pdf(
+            [ThumbnailItem(label="avanço", length_m=2.0, artwork_path=None, is_gap=True, note="conferir depois")],
+            out, target_width_cm=9.0, dpi=150,
+        )
+
+        with fitz.open(str(out)) as doc:
+            self.assertEqual(doc.page_count, 1)
+
+    def test_gap_with_a_note_keeps_the_same_fixed_block_height(self):
+        """Achado real do usuário, 03/12/2026: uma observação posta num
+        avanço/ESPAÇO saía no comprovante mas não aparecia na miniatura —
+        `_gap_block` agora desenha a observação também, mas repartindo a
+        MESMA altura fixa de sempre (GAP_BLOCK_HEIGHT_CM), nunca
+        crescendo o bloco por causa dela."""
+        without_note = build_roll_thumbnail(
+            [ThumbnailItem(label="avanço", length_m=2.0, artwork_path=None, is_gap=True)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        with_note = build_roll_thumbnail(
+            [ThumbnailItem(label="avanço", length_m=2.0, artwork_path=None, is_gap=True, note="conferir depois")],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        self.assertEqual(with_note.height, without_note.height)
+        self.assertEqual(with_note.width, without_note.width)
+
+    def test_gap_with_a_note_renders_different_pixels_than_without_one(self):
+        """A observação precisa realmente aparecer desenhada no bloco do
+        avanço, não só ser aceita sem efeito nenhum."""
+        without_note = build_roll_thumbnail(
+            [ThumbnailItem(label="avanço", length_m=2.0, artwork_path=None, is_gap=True)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        with_note = build_roll_thumbnail(
+            [ThumbnailItem(label="avanço", length_m=2.0, artwork_path=None, is_gap=True, note="conferir depois")],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        self.assertNotEqual(with_note.tobytes(), without_note.tobytes())
+
+
+class ThumbnailDimensionsTests(unittest.TestCase):
+    """Dimensões reais do arquivo abaixo do nome, na faixa (pedido do
+    usuário, 04/12/2026: "abaixo do nome do arquivo precisa ter as
+    dimensões daquele arquivo, de forma explicativa"). O comprimento
+    aparece sempre; a largura só quando `ThumbnailItem.width_m` é
+    conhecida (> 0)."""
+
+    def setUp(self):
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp_dir.cleanup)
+        self.root = Path(self._tmp_dir.name)
+
+    def test_width_m_adds_extra_height_to_the_label_band(self):
+        path = self.root / "a.jpeg"
+        _make_jpeg(path, width=200, height=100)
+
+        without_width = build_roll_thumbnail(
+            [ThumbnailItem(label="a.jpeg", length_m=1.2, artwork_path=path)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        with_width = build_roll_thumbnail(
+            [ThumbnailItem(label="a.jpeg", length_m=1.2, artwork_path=path, width_m=1.8)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+
+        expected_extra_px = max(1, int(round(DIMENSIONS_LINE_HEIGHT_CM / 2.54 * 254)))
+        self.assertEqual(with_width.height - without_width.height, expected_extra_px)
+        self.assertEqual(with_width.width, without_width.width)
+
+    def test_width_m_renders_different_pixels_than_without_one(self):
+        path = self.root / "a.jpeg"
+        _make_jpeg(path, width=200, height=100)
+
+        without_width = build_roll_thumbnail(
+            [ThumbnailItem(label="a.jpeg", length_m=1.2, artwork_path=path)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        with_width = build_roll_thumbnail(
+            [ThumbnailItem(label="a.jpeg", length_m=1.2, artwork_path=path, width_m=1.8)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        self.assertNotEqual(with_width.tobytes(), without_width.tobytes())
+
+
+class FabricHeaderBlockTests(unittest.TestCase):
+    """Cabeçalho sintético logo depois de um avanço, antes do próximo
+    tecido (pedido do usuário, 04/12/2026: "logo depois de um espaço e
+    antes de começar um tecido, quero um texto do mesmo tamanho do
+    espaço, escrito o nome do tecido e o tamanho até o próximo
+    espaço")."""
+
+    def test_fabric_header_has_the_same_fixed_height_as_a_gap(self):
+        gap_only = build_roll_thumbnail(
+            [ThumbnailItem(label="avanço", length_m=1.0, is_gap=True)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        header_only = build_roll_thumbnail(
+            [ThumbnailItem(label="DRYFIT", length_m=5.0, is_fabric_header=True)],
+            target_width_px=100, max_height_px=10_000, dpi=254,
+        )
+        self.assertEqual(gap_only.size, header_only.size)
+        expected_height = max(1, int(round(GAP_BLOCK_HEIGHT_CM / 2.54 * 254)))
+        self.assertEqual(header_only.height, expected_height)
+
+    def test_fabric_header_renders_in_the_mobile_pdf_as_a_single_landscape_page(self):
+        """Pedido do usuário, 04/12/2026: proporção própria (0,09x0,02m,
+        ver _MOBILE_FABRIC_HEADER_ASPECT), de propósito deitada."""
+        out = Path(tempfile.mkdtemp()) / "miniatura_mobile.pdf"
+        render_roll_thumbnail_to_pdf(
+            [ThumbnailItem(label="DRYFIT", length_m=5.0, is_fabric_header=True)],
+            out, target_width_cm=9.0, dpi=150,
+        )
+        with fitz.open(str(out)) as doc:
+            self.assertEqual(doc.page_count, 1)
+            page = doc.load_page(0)
+            self.assertGreater(page.rect.width, page.rect.height)
+
+    def test_mobile_gap_height_follows_its_own_dedicated_ratio(self):
+        """Pedido do usuário, 04/12/2026: "faz ele na proporção de
+        0,09x0,05m" — 5/9 da largura, nunca mais o mínimo "em pé"
+        (1,3x) que dava 0,09x0,12m."""
+        out = Path(tempfile.mkdtemp()) / "miniatura_mobile.pdf"
+        render_roll_thumbnail_to_pdf(
+            [ThumbnailItem(label="avanço", length_m=2.0, artwork_path=None, is_gap=True)],
+            out, target_width_cm=9.0, dpi=150,
+        )
+        target_width_px = round(9.0 / 2.54 * 150)
+        with fitz.open(str(out)) as doc:
+            page = doc.load_page(0)
+            width_px = round(page.rect.width * 150 / 72)
+            height_px = round(page.rect.height * 150 / 72)
+            self.assertAlmostEqual(width_px, target_width_px, delta=1)
+            self.assertAlmostEqual(height_px, round(target_width_px * 5 / 9), delta=1)
+
+    def test_mobile_fabric_header_height_follows_its_own_dedicated_ratio(self):
+        """Mesmo pedido: "o tecido pode ter a proporção de 0,09x0,02m" —
+        2/9 da largura."""
+        out = Path(tempfile.mkdtemp()) / "miniatura_mobile.pdf"
+        render_roll_thumbnail_to_pdf(
+            [ThumbnailItem(label="DRYFIT", length_m=5.0, is_fabric_header=True)],
+            out, target_width_cm=9.0, dpi=150,
+        )
+        target_width_px = round(9.0 / 2.54 * 150)
+        with fitz.open(str(out)) as doc:
+            page = doc.load_page(0)
+            width_px = round(page.rect.width * 150 / 72)
+            height_px = round(page.rect.height * 150 / 72)
+            self.assertAlmostEqual(width_px, target_width_px, delta=1)
+            self.assertAlmostEqual(height_px, round(target_width_px * 2 / 9), delta=1)
+
+    def test_fabric_header_draws_an_arrow_above_and_below_the_label(self):
+        """Pedido do usuário, 04/12/2026: "coloca uma seta pra baixo
+        antes e depois do tecido e espaço pra indicar de onde é a
+        metragem" — confere que o topo e a base do bloco (onde a seta
+        fica, longe do texto centralizado) deixam de ser fundo liso."""
+        from core.roll_thumbnail import _GAP_BG
+
+        block = build_roll_thumbnail(
+            [ThumbnailItem(label="DRYFIT", length_m=5.0, is_fabric_header=True)],
+            target_width_px=200, max_height_px=10_000, dpi=254,
+        )
+        cx = block.width // 2
+        top_pixels = {block.getpixel((cx, y)) for y in range(2, 10)}
+        bottom_pixels = {block.getpixel((cx, y)) for y in range(block.height - 10, block.height - 2)}
+        self.assertTrue(any(p != _GAP_BG for p in top_pixels))
+        self.assertTrue(any(p != _GAP_BG for p in bottom_pixels))
 
 
 class ScaleToFitDimensionLimitTests(unittest.TestCase):

@@ -274,18 +274,60 @@ def build_planejador_thumbnail_items(
     (`core.roll_thumbnail.resolve_artwork_path`), usando `fallback_date`
     (a data desta exportação) como aproximação — o Planejador não guarda
     uma data por item nem distingue Pedido/Reposição, então `tipo=""`
-    tenta as duas pastas (ver docstring de `resolve_artwork_path`)."""
+    tenta as duas pastas (ver docstring de `resolve_artwork_path`).
+
+    Logo depois de um avanço, se o item seguinte for de verdade (não
+    outro avanço), um `ThumbnailItem.is_fabric_header` sintético é
+    inserido entre os dois — pedido do usuário, 04/12/2026: "logo depois
+    de um espaço e antes de começar um tecido, quero um texto... escrito
+    o nome do tecido e o tamanho até o próximo espaço"; mesma regra do
+    equivalente da Operação (modules/operacao/parser.py:
+    build_thumbnail_items/_fabric_run_total_m), duplicada aqui porque os
+    dois lados usam cada um o seu próprio `Job`.
+
+    `width_m` (largura real do arquivo) não é passada aqui — o
+    Planejador não guarda a largura física do item separada do
+    comprimento (`Job.w_px`/`h_px` dependem do eixo "comprimento"
+    configurado pelo operador, ver `get_config`/`axis`), só a Operação
+    tem essa dimensão disponível no log real da impressora."""
     out: List[ThumbnailItem] = []
-    for job in jobs:
+    for idx, job in enumerate(jobs):
         if job.is_gap:
-            out.append(ThumbnailItem(label=job.name, length_m=job.length_m, artwork_path=None, is_gap=True))
+            out.append(ThumbnailItem(
+                label=job.name, length_m=job.length_m, artwork_path=None, is_gap=True,
+                note=job.observacao,
+            ))
+            next_job = jobs[idx + 1] if idx + 1 < len(jobs) else None
+            if next_job is not None and not next_job.is_gap:
+                out.append(ThumbnailItem(
+                    label=next_job.fabric,
+                    length_m=_fabric_run_total_m(jobs, idx + 1),
+                    is_fabric_header=True,
+                ))
             continue
 
         artwork_path = job.path if (job.path is not None and job.path.is_file()) else None
         if artwork_path is None:
             artwork_path = resolve_artwork_path(rodar_root, job.name, fallback_date, "")
-        out.append(ThumbnailItem(label=job.name, length_m=job.length_m, artwork_path=artwork_path))
+        out.append(ThumbnailItem(
+            label=job.name, length_m=job.length_m, artwork_path=artwork_path, note=job.observacao,
+        ))
     return out
+
+
+def _fabric_run_total_m(jobs: Sequence["Job"], start_idx: int) -> float:
+    """Soma `length_m` da corrida de itens consecutivos (mesmo `fabric`,
+    nenhum avanço) a partir de `start_idx`, até o próximo avanço ou o
+    fim da lista — mesma lógica de
+    modules/operacao/parser.py:_fabric_run_total_m, duplicada aqui (Job
+    do Planejador é um tipo diferente)."""
+    fabric = jobs[start_idx].fabric
+    total = 0.0
+    i = start_idx
+    while i < len(jobs) and not jobs[i].is_gap and jobs[i].fabric == fabric:
+        total += jobs[i].length_m
+        i += 1
+    return total
 
 
 # -----------------------------
@@ -2807,9 +2849,12 @@ def build_ui(parent: tk.Widget, *, preload: Optional[dict] = None):
         out_jpg_dir = jpg_dir(dt)
         out_temp_dir = temp_dir()
 
-        date_iso = dt.strftime("%Y-%m-%d")
         batch_safe = sanitize_filename(batch)
-        base_name = f"{date_iso}_{machine}_{batch_safe}" + (f"_{mode_tag}" if mode_tag else "")
+        # Mesmo achado do usuário (02/12/2026) corrigido em
+        # modules/operacao/ui.py:on_export — `batch` (`build_roll_name`) já
+        # começa com a máquina e a data; prefixar de novo aqui duplicava a
+        # máquina no nome do arquivo.
+        base_name = batch_safe + (f"_{mode_tag}" if mode_tag else "")
 
         normal_path = str(versioned_path(out_pdf_dir / f"{base_name}.pdf"))
         mirror_path = str(_resolve_mirror_jpg_path(out_jpg_dir, base_name, machine))

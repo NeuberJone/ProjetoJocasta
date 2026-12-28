@@ -6,8 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import List
 
-from core.export_config import REPORT_STYLE_PRISMA
+from core.export_config import REPORT_STYLE_MINT, REPORT_STYLE_PRISMA, load_export_cfg
 from core.format import fmt_m
+from core.mint_report import render_mint_report_body
 from core.order_vendor_resolution import guess_vendor_name_for_pedido
 from core.pdf_text import wrap_pdf_text as _wrap_text
 from core.printlogs_db import is_test_roll_name
@@ -28,6 +29,18 @@ try:
 except Exception:
     canvas = None
     A4 = None
+
+# Largura fixa do PDF Mint (normal, contínuo e pré-visualização) — nunca
+# a largura A4 (21 cm) usada por Clássico/Prisma. 8,5 cm (pedido do
+# usuário, 23/12/2026: "pode ser ainda mais estreito, mais ou menos
+# metade do que é atualmente" — ajuste sobre os 17 cm da especificação
+# original do tema, Referencia/Mint-Nexor.zip, LEIA-ME.txt: "mesma
+# largura de 17 cm", pedido anterior do mesmo dia ao ver o Mint sair na
+# largura A4 em vez de estreito como a referência visual,
+# Referencia/Rolo.jpg). Só a largura muda: a altura continua A4
+# (paginado) no comprovante normal e dinâmica (2 passadas, igual ao
+# resto do app) no contínuo/mobile/pré-visualização.
+MINT_PAGE_WIDTH = 8.5 / 2.54 * 72.0
 
 try:
     import fitz  # PyMuPDF
@@ -903,6 +916,13 @@ def _build_prisma_report_data(
     normal_pedidos_count = sum(1 for p in pedidos if p.tipo == "Pedido")
     reposicao_operator_label = next(iter(reposicao_operators)) if len(reposicao_operators) == 1 else ""
 
+    # Totais em metros crus (não formatados) pro tema Mint (ver
+    # core/mint_report.py e PrismaReportData.fabric_total_m/space_total_m/
+    # roll_total_m) — mesma fonte (`blocks`) e mesma regra já usada acima
+    # pra `fabrics_summary`, nunca um cálculo novo de metragem/espaço.
+    fabric_total_m = sum(block.total_m for block in blocks if not block.is_gap)
+    space_total_m = sum(block.total_m for block in blocks if block.is_gap)
+
     return PrismaReportData(
         roll_id=roll_name,
         is_test_roll=is_test_roll_name(roll_name),
@@ -922,6 +942,9 @@ def _build_prisma_report_data(
         rows=rows,
         pedidos_summary=pedidos_summary,
         fabrics_summary=fabrics_summary,
+        fabric_total_m=fabric_total_m,
+        space_total_m=space_total_m,
+        roll_total_m=fabric_total_m + space_total_m,
     )
 
 
@@ -945,6 +968,18 @@ def _render_body(
     if report_style == REPORT_STYLE_PRISMA:
         data = _build_prisma_report_data(roll_name, machine, mode, blocks, pedidos, printer_name)
         return render_prisma_report_body(c, page_w, page_h, data, mirrored, continuous)
+    if report_style == REPORT_STYLE_MINT:
+        data = _build_prisma_report_data(roll_name, machine, mode, blocks, pedidos, printer_name)
+        # "mint_print_mode" é lido aqui (nunca recebido como parâmetro) de
+        # propósito: export_pdf/export_pdf_continuous não ganham um
+        # parâmetro novo só pro Mint, e isso também garante que nenhum
+        # chamador de produção tem como passar `dark=True` por engano —
+        # só export_mint_preview_pdf (pré-visualização) chama
+        # render_mint_report_body com esse flag.
+        economic = str(load_export_cfg().get("mint_print_mode", "standard")) == "economic"
+        return render_mint_report_body(
+            c, page_w, page_h, data, mirrored, continuous, dark=False, economic=economic
+        )
     return _render_report_body(
         c, page_w, page_h, roll_name, machine, mode, mirrored, blocks, pedidos, continuous=continuous
     )
@@ -968,7 +1003,9 @@ def export_pdf(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     page_w, page_h = A4
-    c = canvas.Canvas(str(out_path), pagesize=A4)
+    if report_style == REPORT_STYLE_MINT:
+        page_w = MINT_PAGE_WIDTH
+    c = canvas.Canvas(str(out_path), pagesize=(page_w, page_h))
 
     _render_body(
         c, page_w, page_h, roll_name, machine, mode, mirrored, blocks, pedidos,
@@ -1009,6 +1046,8 @@ def export_pdf_continuous(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     page_w, _ = A4
+    if report_style == REPORT_STYLE_MINT:
+        page_w = MINT_PAGE_WIDTH
 
     # 1ª passada (medição): altura de referência arbitrária — como
     # continuous=True nunca quebra página, o valor em si não importa, só
@@ -1030,5 +1069,54 @@ def export_pdf_continuous(
     _render_body(
         c, page_w, final_h, roll_name, machine, mode, mirrored, blocks, pedidos,
         continuous=True, report_style=report_style, printer_name=printer_name,
+    )
+    c.save()
+
+
+def export_mint_preview_pdf(
+    out_path: str | Path,
+    blocks: List[Block],
+    roll_name: str,
+    machine: str,
+    mode: str = "full",
+    pedidos: List[PedidoSummary] | None = None,
+    printer_name: str = "",
+    dark: bool = False,
+) -> None:
+    """Pré-visualização do comprovante Mint (seção 13 da especificação:
+    "disponibilizar pré-visualização antes da exportação") — ÚNICO ponto
+    do código que pode desenhar Mint Dark. `export_pdf`/
+    `export_pdf_continuous` (via `_render_body`) nunca chamam esta função
+    nem aceitam `dark`; quem gera PDF/JPG de produção (`on_export` em
+    modules/operacao/ui.py) continua exclusivamente por eles, sempre em
+    Mint Light. Isso faz a regra "Mint Dark nunca na impressão" valer pela
+    própria estrutura do código, não só por convenção.
+
+    Sempre numa página só, contínua (mesma técnica de altura dinâmica de
+    `export_pdf_continuous`), nunca espelhada — é só pra olhar na tela
+    antes de exportar de verdade."""
+    if canvas is None or A4 is None:
+        raise RuntimeError("reportlab não está instalado. Instale: pip install reportlab")
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    page_w = MINT_PAGE_WIDTH
+    data = _build_prisma_report_data(roll_name, machine, mode, blocks, pedidos, printer_name)
+    economic = str(load_export_cfg().get("mint_print_mode", "standard")) == "economic"
+
+    probe_h = 1000.0
+    c_probe = canvas.Canvas(io.BytesIO())
+    c_probe.setPageSize((page_w, probe_h))
+    y_final = render_mint_report_body(
+        c_probe, page_w, probe_h, data, mirrored=False, continuous=True, dark=dark, economic=economic
+    )
+    content_drop = (probe_h - 40) - y_final
+
+    final_h = content_drop + 60
+    c = canvas.Canvas(str(out_path))
+    c.setPageSize((page_w, final_h))
+    render_mint_report_body(
+        c, page_w, final_h, data, mirrored=False, continuous=True, dark=dark, economic=economic
     )
     c.save()

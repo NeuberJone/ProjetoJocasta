@@ -19,7 +19,12 @@ from typing import Callable, Dict, List, Optional
 from core.config import load_config, read_module_cfg, write_module_cfg
 from core.export_config import (
     EXPORT_DEFAULTS,
+    MINT_PRINT_ECONOMIC,
+    MINT_PRINT_STANDARD,
+    MINT_VIEW_DARK,
+    MINT_VIEW_LIGHT,
     REPORT_STYLE_CLASSIC,
+    REPORT_STYLE_MINT,
     REPORT_STYLE_PRISMA,
     load_export_cfg,
     save_export_cfg,
@@ -190,6 +195,8 @@ def _export_defaults_rows(parent: ttk.Frame, cfg: dict, row: int) -> Callable[[]
     var_style = tk.StringVar(value=str(cfg.get("report_style", REPORT_STYLE_CLASSIC)))
     var_jpg = tk.StringVar(value=str(cfg.get("mirror_jpg_width_mode", "17")))
     var_custom = tk.StringVar(value=_fmt(cfg.get("mirror_jpg_width_cm_custom", 17.0)))
+    var_mint_view = tk.StringVar(value=str(cfg.get("mint_preview_theme", MINT_VIEW_LIGHT)))
+    var_mint_print = tk.StringVar(value=str(cfg.get("mint_print_mode", MINT_PRINT_STANDARD)))
 
     ttk.Label(parent, text="Modo do PDF").grid(row=row, column=0, sticky="w", pady=4)
     mode_row = ttk.Frame(parent)
@@ -211,10 +218,39 @@ def _export_defaults_rows(parent: ttk.Frame, cfg: dict, row: int) -> Callable[[]
     ttk.Radiobutton(
         style_row, text="Prisma", value=REPORT_STYLE_PRISMA, variable=var_style,
     ).pack(side="left", padx=(10, 0))
+    ttk.Radiobutton(
+        style_row, text="Mint", value=REPORT_STYLE_MINT, variable=var_style,
+    ).pack(side="left", padx=(10, 0))
 
-    ttk.Label(parent, text="JPG espelhado").grid(row=row + 2, column=0, sticky="w", pady=4)
+    # Variantes do tema Mint — só têm efeito quando "Estilo do comprovante"
+    # acima é Mint; ficam sempre visíveis (mesmo padrão das outras linhas
+    # desta função) pra não esconder a opção atrás de um estado condicional
+    # de widget. "Visualização" é só pra pré-visualizar em tela (nunca na
+    # exportação/impressão de produção — ver core/mint_report.py); "Impressão"
+    # é o modo econômico (seção 12 da especificação Mint).
+    ttk.Label(parent, text="Mint · Visualização").grid(row=row + 2, column=0, sticky="w", pady=4)
+    mint_view_row = ttk.Frame(parent)
+    mint_view_row.grid(row=row + 2, column=1, columnspan=3, sticky="w", pady=4)
+    ttk.Radiobutton(
+        mint_view_row, text="Light", value=MINT_VIEW_LIGHT, variable=var_mint_view,
+    ).pack(side="left")
+    ttk.Radiobutton(
+        mint_view_row, text="Dark (só pré-visualização)", value=MINT_VIEW_DARK, variable=var_mint_view,
+    ).pack(side="left", padx=(10, 0))
+
+    ttk.Label(parent, text="Mint · Impressão").grid(row=row + 3, column=0, sticky="w", pady=4)
+    mint_print_row = ttk.Frame(parent)
+    mint_print_row.grid(row=row + 3, column=1, columnspan=3, sticky="w", pady=4)
+    ttk.Radiobutton(
+        mint_print_row, text="Padrão", value=MINT_PRINT_STANDARD, variable=var_mint_print,
+    ).pack(side="left")
+    ttk.Radiobutton(
+        mint_print_row, text="Econômica (menos tinta)", value=MINT_PRINT_ECONOMIC, variable=var_mint_print,
+    ).pack(side="left", padx=(10, 0))
+
+    ttk.Label(parent, text="JPG espelhado").grid(row=row + 4, column=0, sticky="w", pady=4)
     jpg_row = ttk.Frame(parent)
-    jpg_row.grid(row=row + 2, column=1, columnspan=3, sticky="w", pady=4)
+    jpg_row.grid(row=row + 4, column=1, columnspan=3, sticky="w", pady=4)
     for text, value in (("17 cm", "17"), ("21 cm", "21"), ("Personalizado", "custom")):
         ttk.Radiobutton(jpg_row, text=text, value=value, variable=var_jpg).pack(side="left", padx=(0, 10))
     ent_custom = ttk.Entry(jpg_row, textvariable=var_custom, width=6)
@@ -234,13 +270,15 @@ def _export_defaults_rows(parent: ttk.Frame, cfg: dict, row: int) -> Callable[[]
             "(cadastro de Impressoras), quando houver; sem isso, usa a pasta padrão do módulo."
         ),
         style="Muted.TLabel", wraplength=700, justify="left",
-    ).grid(row=row + 3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+    ).grid(row=row + 5, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
     def collect() -> dict:
         out = {
             "report_mode_default": var_mode.get(),
             "report_style": var_style.get(),
             "mirror_jpg_width_mode": var_jpg.get(),
+            "mint_preview_theme": var_mint_view.get(),
+            "mint_print_mode": var_mint_print.get(),
         }
         if var_jpg.get() == "custom":
             out["mirror_jpg_width_cm_custom"] = _num(var_custom.get(), "Largura do JPG", minimum=8, maximum=40)
@@ -1156,6 +1194,35 @@ def build_exportacao_section(parent: tk.Misc, on_saved: SavedCallback) -> ttk.La
         variable=var_gen_mobile_comprovante,
     ).pack(anchor="w", pady=(10, 0))
 
+    # Pasta própria do comprovante mobile E do Gabarito mobile (pedido
+    # do usuário, 02/12/2026, ajustado 03/12/2026): em branco (padrão),
+    # usa uma subpasta "Mobile" separada dos comprovantes normais.
+    ttk.Label(
+        box,
+        text=(
+            "Pasta do comprovante mobile e do Gabarito mobile (PDF). Em branco (padrão), "
+            "usa uma subpasta \"Mobile\" separada dos comprovantes normais."
+        ),
+        style="Muted.TLabel", wraplength=860, justify="left",
+    ).pack(anchor="w", pady=(6, 2))
+    mobile_comprovante_row = ttk.Frame(box)
+    mobile_comprovante_row.pack(fill="x", pady=(0, 0))
+    var_mobile_comprovante_dir = tk.StringVar(
+        value=str(cfg.get("mobile_comprovante_output_dir", "") or "")
+    )
+    ttk.Entry(mobile_comprovante_row, textvariable=var_mobile_comprovante_dir, width=56).pack(
+        side="left", fill="x", expand=True
+    )
+
+    def on_browse_mobile_comprovante_dir() -> None:
+        folder = filedialog.askdirectory(title="Pasta do comprovante mobile")
+        if folder:
+            var_mobile_comprovante_dir.set(folder)
+
+    ttk.Button(
+        mobile_comprovante_row, text="Procurar…", command=on_browse_mobile_comprovante_dir,
+    ).pack(side="left", padx=(8, 0))
+
     ttk.Label(box, text="Miniatura do rolo", style="PanelStrong.TLabel").pack(anchor="w", pady=(16, 0))
     ttk.Label(
         box,
@@ -1262,6 +1329,7 @@ def build_exportacao_section(parent: tk.Misc, on_saved: SavedCallback) -> ttk.La
         export["generate_thumbnail_on_close"] = bool(var_gen_on_close.get())
         export["generate_mobile_thumbnail_on_close"] = bool(var_gen_mobile_thumb.get())
         export["generate_mobile_comprovante_on_close"] = bool(var_gen_mobile_comprovante.get())
+        export["mobile_comprovante_output_dir"] = var_mobile_comprovante_dir.get().strip()
         export["thumb_jpg_width_mode"] = var_thumb_jpg.get()
         try:
             if var_thumb_jpg.get() == "custom":

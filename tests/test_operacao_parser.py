@@ -10,7 +10,9 @@ from core.printlogs_db import make_job_hash
 from modules.operacao.m1_check import STATUS_NOT_CONFIGURED as M1_STATUS_NOT_CONFIGURED
 from modules.operacao.models import Job
 from modules.operacao.parser import (
+    MOBILE_SUBDIR_NAME,
     build_auto_gap_job,
+    build_blocks,
     build_thumbnail_items,
     canonicalize_fabric_name,
     check_reimported_jobs,
@@ -24,9 +26,11 @@ from modules.operacao.parser import (
     operator_code_from_document,
     parse_log_txt,
     pedido_from_document,
+    refresh_secondary_check,
     resolve_default_import_dir,
     resolve_mirror_jpg_path,
     resolve_mirror_target_cm,
+    resolve_mobile_comprovante_dir,
     resolve_thumbnail_output_path,
     resolve_thumbnail_target_cm,
     split_dnd_files,
@@ -78,6 +82,42 @@ class FabricFromDocumentCanonicalizationTests(unittest.TestCase):
 
     def test_no_fabrics_map_keeps_old_behavior(self):
         self.assertEqual(fabric_from_document("N1 - Dry Fit.jpeg"), "DRY FIT")
+
+
+class LeadingSeparatorTypoTests(unittest.TestCase):
+    """Achado do usuário (15/12/2026): operadores às vezes esquecem o
+    espaço antes e/ou depois do "-" logo depois do 1º campo (ex.: "L1-
+    dryfit", "L2-ELASTANO", em vez de "L3 - CACHARREL") — sem corrigir,
+    fabric_from_document/pedido_from_document/operator_code_from_document
+    tratavam o nome inteiro como um campo só, perdendo o tecido e o
+    pedido por completo (não só errando o valor)."""
+
+    def test_fabric_missing_space_before_dash(self):
+        self.assertEqual(fabric_from_document("L1- Dryfit.jpeg"), "DRYFIT")
+
+    def test_fabric_missing_both_spaces(self):
+        self.assertEqual(fabric_from_document("L2-ELASTANO.jpeg"), "ELASTANO")
+
+    def test_fabric_with_correct_spacing_unaffected(self):
+        self.assertEqual(fabric_from_document("L3 - CACHARREL.jpeg"), "CACHARREL")
+
+    def test_fabric_missing_space_after_dash_only(self):
+        self.assertEqual(fabric_from_document("L4 -Tactel.jpeg"), "TACTEL")
+
+    def test_operator_code_still_detected_despite_missing_spaces(self):
+        self.assertEqual(operator_code_from_document("L2-ELASTANO.jpeg"), "L")
+
+    def test_pedido_date_segment_missing_spaces_keeps_internal_date_dash_intact(self):
+        """A data em si ("09-11") nunca ganha espaço no meio — só o
+        separador logo depois dela é corrigido."""
+        self.assertEqual(fabric_from_document("09-11-Dryfit - Escolinha Reis 21.jpeg"), "DRYFIT")
+        self.assertEqual(
+            pedido_from_document("09-11-Dryfit - Escolinha Reis 21.jpeg"), "Escolinha Reis 21",
+        )
+
+    def test_fabric_and_pedido_both_extracted_from_reposicao_with_missing_spaces(self):
+        self.assertEqual(fabric_from_document("NJ2-Tactel - Haras DRB 4.jpeg"), "TACTEL")
+        self.assertEqual(pedido_from_document("NJ2-Tactel - Haras DRB 4.jpeg"), "Haras DRB 4")
 
 
 class OperatorCodeFromDocumentTests(unittest.TestCase):
@@ -442,6 +482,78 @@ class ImportLogFilesTests(unittest.TestCase):
         gap_job, real_job = outcome.jobs
         self.assertEqual(gap_job.m1_status, M1_STATUS_OK)
         self.assertEqual(real_job.m1_status, M1_STATUS_OK)
+
+
+class RefreshSecondaryCheckTests(unittest.TestCase):
+    """`refresh_secondary_check` — pedido do usuário, 04/12/2026: "Coloca
+    um botão pra atualizar os logs, ele deverá ler os logs novamente
+    caso tenha sido importado antes de terminar de processar os logs
+    adicionais". Cenário real: o job é importado pro Nexor ANTES do log
+    diário físico da M1 ter a entrada correspondente (a impressora ainda
+    está processando/enviando aquele lote) — fica "sem_correspondencia";
+    depois que o log diário é completado, refazer o cruzamento (sem
+    reler o log .txt por-arquivo, que não muda) deve achar o lote e
+    corrigir o status."""
+
+    def setUp(self):
+        from modules.operacao.m1_check import clear_cache
+        self.addCleanup(clear_cache)
+        clear_cache()
+
+    def _job(self, *, end_time) -> Job:
+        return Job(
+            end_time=end_time, document="a.jpeg", fabric="DRYFIT", pedido="Cliente A",
+            height_mm=1000.0, vpos_mm=0.0, real_mm=1000.0, src_file="/x/a.jpeg",
+        )
+
+    def test_status_is_corrected_after_the_daily_log_catches_up(self):
+        from modules.operacao.m1_check import STATUS_NOT_FOUND, STATUS_OK
+
+        sec_folder = Path(tempfile.mkdtemp())
+        daily_dir = sec_folder / "main"
+        daily_dir.mkdir(parents=True)
+        daily_log = daily_dir / "Log[2026_10_21].txt"
+        # No momento da importação, o log diário ainda não tem nenhum
+        # lote enviado DEPOIS do fim do processamento deste job (10:00) —
+        # "o papel ainda está sendo processado/enviado pela impressora".
+        daily_log.write_text(
+            "[软件][调试][09:00:05][000000] 作业【~section0.prn】打印完成.作业ID: 1, 作业状态 :10\n"
+            "[软件][调试][09:00:10][000000] 作业ID:1, 图像大小 : 2.68mm X 999.91mm\n"
+            "[软件][调试][09:00:30][000000] 作业打印完成，发送打印结果到RIP，作业状态:1, 作业名称:~section0.prn, "
+            "作业ID:1, 错误码:0, 总次数:1, 被调用次数:1\n",
+            encoding="gb18030",
+        )
+
+        job = self._job(end_time=datetime(2026, 10, 21, 10, 0, 0))
+        changed = refresh_secondary_check([job], str(sec_folder))
+        self.assertEqual(job.m1_status, STATUS_NOT_FOUND)
+        self.assertEqual(changed, 1)
+
+        # O log adicional "termina de processar" (lote físico enviado às
+        # 10:00:30, DEPOIS do fim do processamento do job).
+        daily_log.write_text(
+            "[软件][调试][09:00:05][000000] 作业【~section0.prn】打印完成.作业ID: 1, 作业状态 :10\n"
+            "[软件][调试][09:00:10][000000] 作业ID:1, 图像大小 : 2.68mm X 999.91mm\n"
+            "[软件][调试][09:00:30][000000] 作业打印完成，发送打印结果到RIP，作业状态:1, 作业名称:~section0.prn, "
+            "作业ID:1, 错误码:0, 总次数:1, 被调用次数:1\n"
+            "[软件][调试][10:30:05][000000] 作业【~section1.prn】打印完成.作业ID: 2, 作业状态 :10\n"
+            "[软件][调试][10:30:10][000000] 作业ID:2, 图像大小 : 2.68mm X 999.91mm\n"
+            "[软件][调试][10:30:30][000000] 作业打印完成，发送打印结果到RIP，作业状态:1, 作业名称:~section1.prn, "
+            "作业ID:2, 错误码:0, 总次数:1, 被调用次数:1\n",
+            encoding="gb18030",
+        )
+
+        changed = refresh_secondary_check([job], str(sec_folder))
+        self.assertEqual(job.m1_status, STATUS_OK)
+        self.assertEqual(changed, 1)
+
+    def test_returns_zero_when_nothing_changed(self):
+        job = self._job(end_time=datetime(2026, 10, 21, 10, 0, 0))
+        first = refresh_secondary_check([job], "")
+        self.assertEqual(first, 1)  # "" (inicial) -> "nao_configurado"
+
+        second = refresh_secondary_check([job], "")
+        self.assertEqual(second, 0)  # "nao_configurado" -> "nao_configurado", sem mudança
 
 
 class DetectMachineFromLogsTests(unittest.TestCase):
@@ -863,6 +975,35 @@ class ResolveMirrorJpgPathTests(unittest.TestCase):
         self.assertEqual(result, mirror_dir / "saida.jpeg")
 
 
+class ResolveMobileComprovanteDirTests(unittest.TestCase):
+    """Pasta própria do comprovante mobile e do Gabarito mobile (pedido
+    do usuário, 03/12/2026: "cria uma pasta separada dos comprovantes
+    normais... para os comprovantes e miniaturas mobile") — em branco
+    (padrão), usa a subpasta MOBILE_SUBDIR_NAME dentro da pasta normal,
+    criando-a se preciso; configurada, usa essa pasta (criando-a se
+    preciso)."""
+
+    def test_blank_falls_back_to_a_mobile_subfolder_of_default_dir(self):
+        default_dir = Path(tempfile.mkdtemp()) / "rolo"
+        result = resolve_mobile_comprovante_dir("", default_dir)
+        self.assertEqual(result, default_dir / MOBILE_SUBDIR_NAME)
+        self.assertTrue(result.is_dir())
+
+    def test_blank_with_only_whitespace_falls_back_to_a_mobile_subfolder_of_default_dir(self):
+        default_dir = Path(tempfile.mkdtemp()) / "rolo"
+        result = resolve_mobile_comprovante_dir("   ", default_dir)
+        self.assertEqual(result, default_dir / MOBILE_SUBDIR_NAME)
+        self.assertTrue(result.is_dir())
+
+    def test_configured_dir_is_used_and_created(self):
+        tmp_dir = Path(tempfile.mkdtemp())
+        configured = tmp_dir / "mobile" / "comprovantes"
+        default_dir = tmp_dir / "rolo"
+        result = resolve_mobile_comprovante_dir(str(configured), default_dir)
+        self.assertEqual(result, configured)
+        self.assertTrue(configured.is_dir())
+
+
 class ResolveThumbnailOutputPathTests(unittest.TestCase):
     """Mesmo padrão de ResolveMirrorJpgPathTests, só que pra pasta da
     miniatura do rolo/Gabarito (thumb_output_dir, nunca reaproveita
@@ -928,18 +1069,27 @@ class ResolveThumbnailOutputPathTests(unittest.TestCase):
 
 
 class BuildThumbnailItemsTests(unittest.TestCase):
-    def _job(self, *, document, end_time, tipo="Pedido", real_mm=1000.0, is_gap=False):
+    def _job(
+        self, *, document, end_time, tipo="Pedido", real_mm=1000.0, is_gap=False, observacao="",
+        fabric="DRYFIT", width_mm=0.0,
+    ):
         return Job(
-            end_time=end_time, document=document, fabric="DRYFIT", pedido="Cliente A",
+            end_time=end_time, document=document, fabric=fabric, pedido="Cliente A",
             height_mm=real_mm, vpos_mm=0.0, real_mm=real_mm, src_file="/x/" + document,
-            tipo=tipo, is_gap=is_gap,
+            tipo=tipo, is_gap=is_gap, observacao=observacao, width_mm=width_mm,
         )
 
-    def test_items_are_sorted_by_end_time_not_import_order(self):
+    def test_items_are_sorted_by_end_time_descending_same_as_the_comprovante(self):
+        """Achado real do usuário, 03/12/2026: a miniatura saía na ordem
+        errada em relação ao comprovante — `build_blocks` (acima nesse
+        mesmo módulo) e `export_pdf`/`export_pdf_continuous`
+        (modules/operacao/exporters.py) sempre ordenam por `end_time`
+        DECRESCENTE (mais recente primeiro); a miniatura agora segue a
+        MESMA ordem, nunca a ordem de importação."""
         later = self._job(document="later.jpg", end_time=datetime(2026, 11, 21, 11, 0))
         earlier = self._job(document="earlier.jpg", end_time=datetime(2026, 11, 21, 10, 0))
-        items = build_thumbnail_items([later, earlier], "")
-        self.assertEqual([i.label for i in items], ["earlier.jpg", "later.jpg"])
+        items = build_thumbnail_items([earlier, later], "")
+        self.assertEqual([i.label for i in items], ["later.jpg", "earlier.jpg"])
 
     def test_gap_items_never_try_to_resolve_an_artwork_path(self):
         gap = self._job(document="qualquer (avanço)", end_time=datetime(2026, 11, 21, 10, 0), is_gap=True)
@@ -956,6 +1106,148 @@ class BuildThumbnailItemsTests(unittest.TestCase):
         job = self._job(document="arte.jpg", end_time=datetime(2026, 11, 21, 10, 0), tipo="Pedido")
         items = build_thumbnail_items([job], str(tmp_dir))
         self.assertEqual(items[0].artwork_path, folder / "arte.jpg")
+
+    def test_job_observacao_is_carried_over_as_the_item_note(self):
+        """Pedido do usuário (02/12/2026): a observação do operador sobre
+        o item (`Job.observacao`) deve aparecer na miniatura — ver
+        core/roll_thumbnail.py:ThumbnailItem.note."""
+        job = self._job(
+            document="arte.jpg", end_time=datetime(2026, 11, 21, 10, 0), observacao="papel manchou aqui",
+        )
+        items = build_thumbnail_items([job], "")
+        self.assertEqual(items[0].note, "papel manchou aqui")
+
+    def test_gap_items_also_carry_over_their_observacao_as_the_item_note(self):
+        """Achado real do usuário (03/12/2026): uma observação posta num
+        avanço saía no comprovante mas não aparecia na miniatura — até
+        então `build_thumbnail_items` descartava de propósito a
+        observação de qualquer item com `is_gap=True`. Agora passa
+        adiante igual a qualquer outro item; `_gap_block`
+        (core/roll_thumbnail.py) sabe desenhar essa observação."""
+        gap = self._job(
+            document="qualquer (avanço)", end_time=datetime(2026, 11, 21, 10, 0), is_gap=True,
+            observacao="conferir depois",
+        )
+        items = build_thumbnail_items([gap], r"Z:\_Rodar")
+        self.assertEqual(items[0].note, "conferir depois")
+
+    def test_width_mm_is_carried_over_as_width_m_in_meters(self):
+        """Pedido do usuário (04/12/2026): "abaixo do nome do arquivo
+        precisa ter as dimensões daquele arquivo" — ver
+        core/roll_thumbnail.py:ThumbnailItem.width_m/_label_band."""
+        job = self._job(
+            document="arte.jpg", end_time=datetime(2026, 11, 21, 10, 0), width_mm=1200.0,
+        )
+        items = build_thumbnail_items([job], "")
+        self.assertEqual(items[0].width_m, 1.2)
+
+    def test_gap_items_never_carry_a_width(self):
+        gap = self._job(
+            document="qualquer (avanço)", end_time=datetime(2026, 11, 21, 10, 0), is_gap=True, width_mm=500.0,
+        )
+        items = build_thumbnail_items([gap], "")
+        self.assertEqual(items[0].width_m, 0.0)
+
+    def test_fabric_header_is_inserted_right_after_a_gap_before_the_next_fabric(self):
+        """Pedido do usuário (04/12/2026): "logo depois de um espaço e
+        antes de começar um tecido, quero um texto do mesmo tamanho do
+        espaço, escrito o nome do tecido e o tamanho até o próximo
+        espaço"."""
+        job1 = self._job(
+            document="a.jpg", end_time=datetime(2026, 11, 21, 12, 0), fabric="DRYFIT", real_mm=2000.0,
+        )
+        job2 = self._job(
+            document="b.jpg", end_time=datetime(2026, 11, 21, 11, 0), fabric="DRYFIT", real_mm=3000.0,
+        )
+        gap = self._job(
+            document="avanço", end_time=datetime(2026, 11, 21, 10, 0), is_gap=True, real_mm=1000.0,
+        )
+        items = build_thumbnail_items([job1, job2, gap], "")
+
+        # Ordem decrescente por end_time: job1, job2, gap — o cabeçalho
+        # só entraria DEPOIS do avanço, e aqui ele é o último item.
+        self.assertEqual([i.label for i in items], ["a.jpg", "b.jpg", "avanço"])
+        self.assertFalse(any(i.is_fabric_header for i in items))
+
+    def test_fabric_header_sums_the_run_until_the_next_gap(self):
+        gap = self._job(
+            document="avanço", end_time=datetime(2026, 11, 21, 12, 0), is_gap=True, real_mm=1000.0,
+        )
+        job1 = self._job(
+            document="a.jpg", end_time=datetime(2026, 11, 21, 11, 0), fabric="DRYX", real_mm=2000.0,
+        )
+        job2 = self._job(
+            document="b.jpg", end_time=datetime(2026, 11, 21, 10, 0), fabric="DRYX", real_mm=3000.0,
+        )
+        items = build_thumbnail_items([gap, job1, job2], "")
+
+        self.assertEqual(len(items), 4)
+        self.assertTrue(items[0].is_gap)
+        header = items[1]
+        self.assertTrue(header.is_fabric_header)
+        self.assertEqual(header.label, "DRYX")
+        self.assertEqual(header.length_m, 5.0)
+        self.assertEqual(items[2].label, "a.jpg")
+        self.assertEqual(items[3].label, "b.jpg")
+
+    def test_no_fabric_header_between_two_consecutive_gaps(self):
+        gap1 = self._job(
+            document="avanço1", end_time=datetime(2026, 11, 21, 11, 0), is_gap=True, real_mm=1000.0,
+        )
+        gap2 = self._job(
+            document="avanço2", end_time=datetime(2026, 11, 21, 10, 0), is_gap=True, real_mm=500.0,
+        )
+        items = build_thumbnail_items([gap1, gap2], "")
+        self.assertEqual(len(items), 2)
+        self.assertFalse(any(i.is_fabric_header for i in items))
+
+
+class BuildBlocksGapGroupingTests(unittest.TestCase):
+    """Pedido do usuário (04/12/2026): "Em Resumo (ordem do rolo) os
+    espaços não devem ser agrupados, se tem 2 espaços seguidos na ordem
+    deve mostrar os dois um abaixo do outro" — build_blocks agrupava
+    jobs consecutivos pelo mesmo `fabric`, e todo ESPAÇO usa
+    `fabric="ESPAÇO"`, então dois avanços seguidos virariam um Block só,
+    com Total (m)/Arquivos somados."""
+
+    def _job(self, *, document, end_time, fabric="DRYFIT", real_mm=1000.0, is_gap=False):
+        return Job(
+            end_time=end_time, document=document, fabric=fabric, pedido="Cliente A",
+            height_mm=real_mm, vpos_mm=0.0, real_mm=real_mm, src_file="/x/" + document,
+            is_gap=is_gap,
+        )
+
+    def test_two_consecutive_gaps_never_merge_into_one_block(self):
+        gap1 = self._job(
+            document="espaco1.jpg", end_time=datetime(2026, 12, 4, 10, 0),
+            fabric="ESPAÇO", real_mm=500.0, is_gap=True,
+        )
+        gap2 = self._job(
+            document="espaco2.jpg", end_time=datetime(2026, 12, 4, 9, 0),
+            fabric="ESPAÇO", real_mm=300.0, is_gap=True,
+        )
+        blocks = build_blocks([gap1, gap2], "M1")
+        self.assertEqual(len(blocks), 2)
+        self.assertEqual([b.job_count for b in blocks], [1, 1])
+        self.assertEqual([b.total_m for b in blocks], [0.5, 0.3])
+
+    def test_consecutive_non_gap_jobs_of_the_same_fabric_still_merge(self):
+        job1 = self._job(document="a.jpg", end_time=datetime(2026, 12, 4, 10, 0))
+        job2 = self._job(document="b.jpg", end_time=datetime(2026, 12, 4, 9, 0))
+        blocks = build_blocks([job1, job2], "M1")
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0].job_count, 2)
+
+    def test_gap_between_two_runs_of_the_same_fabric_keeps_them_separate(self):
+        before = self._job(document="a.jpg", end_time=datetime(2026, 12, 4, 10, 0))
+        gap = self._job(
+            document="espaco.jpg", end_time=datetime(2026, 12, 4, 9, 30),
+            fabric="ESPAÇO", real_mm=500.0, is_gap=True,
+        )
+        after = self._job(document="b.jpg", end_time=datetime(2026, 12, 4, 9, 0))
+        blocks = build_blocks([before, gap, after], "M1")
+        self.assertEqual([b.fabric for b in blocks], ["DRYFIT", "ESPAÇO", "DRYFIT"])
+        self.assertEqual([b.job_count for b in blocks], [1, 1, 1])
 
 
 class CanonicalizeFabricNameTests(unittest.TestCase):

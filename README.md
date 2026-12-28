@@ -2,7 +2,7 @@
 
 Aplicativo desktop para acompanhar a produção de impressão têxtil, planejar filas e consultar o histórico de rolos. O repositório mantém o nome histórico ProjetoJocasta; o produto e o ponto de entrada atuais são **Nexor**, em `Nexor.py`.
 
-**Versão:** 1.6.66, definida em [`core/version.py`](core/version.py). A consolidação original (05/11/2026) foi feita na 1.6.39; desde então, uma série de incrementos de recurso (vendedor/PDF, Prisma no Planejador/Operação, M1/M2/M3, correção de truncamento — ver [`CHANGELOG.md`](CHANGELOG.md)) e uma auditoria P0 (16/11/2026: suíte isolada com 455 casos, `compileall` limpo, `dist\Nexor-1.6.64.exe` iniciado e confirmado nesta máquina — ver [roadmap de modernização](docs/roadmaps/nexor-modernization-roadmap.md)) avançaram a versão sem reabrir os critérios de aceitação da Fase 1. Nenhum instalador ou pacote de distribuição foi produzido.
+**Versão:** 1.6.84, definida em [`core/version.py`](core/version.py). A consolidação original (05/11/2026) foi feita na 1.6.39; desde então, uma série de incrementos de recurso (vendedor/PDF, Prisma no Planejador/Operação, M1/M2/M3, correção de truncamento, Gabarito/comprovante mobile — ver [`CHANGELOG.md`](CHANGELOG.md)) e duas auditorias P0 (16/11/2026: suíte isolada com 455 casos, `compileall` limpo, `dist\Nexor-1.6.64.exe` iniciado e confirmado nesta máquina; 01/12/2026: suíte isolada com 766 casos, `compileall` limpo, `dist\Nexor-1.6.84.exe` iniciado e confirmado nesta máquina — ver [roadmap mestre priorizado](docs/roadmaps/nexor-master-prioritized.md)) avançaram a versão sem reabrir os critérios de aceitação da Fase 1. Nenhum instalador ou pacote de distribuição foi produzido.
 
 ## Funcionalidades atuais
 
@@ -15,6 +15,8 @@ Aplicativo desktop para acompanhar a produção de impressão têxtil, planejar 
 | Configurações · Vendedores | Cadastrar vendedores e as pastas de rede com as artes originais de cada um, com teste de acesso à pasta, e atualizar o índice local usado para localizar os pedidos em Registros. |
 
 Os PDFs/JPGs e o histórico SQLite são locais ou ficam na pasta de produção configurada. O texto de pedido extraído de um arquivo é uma etiqueta operacional; o Nexor não mantém um cadastro formal de pedidos comerciais.
+
+O comprovante de fechamento de rolo (Operação/Planejador) tem três temas visuais independentes do tema geral do app — Clássico, Prisma e **Mint** (23/12/2026) —, escolhidos em Configurações · Exportação. O Mint tem uma visualização "Dark" (só pré-visualização em tela, nunca em PDF/JPG de produção) e um modo de impressão econômico (remove preenchimentos coloridos, preserva toda a informação). Detalhes em [`core/mint_report.py`](core/mint_report.py) e no [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Desenvolvimento
 

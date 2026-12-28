@@ -17,7 +17,14 @@ próprias, propositalmente diferentes do Clássico.
 
 Os dados de exemplo do protótipo (rolos 0101/0103/0104) NUNCA entram
 aqui — este módulo só desenha o que `PrismaReportData` already carrega,
-sempre vindo de dados reais do rolo."""
+sempre vindo de dados reais do rolo.
+
+`PrismaReportData` virou o contrato genérico de dados do comprovante de um
+rolo fechado, reaproveitado também pelo tema "Mint" (ver
+core/mint_report.py) — por isso carrega alguns campos (ex.: os totais em
+metros crus) que só o Mint desenha. Continua sendo este módulo quem
+desenha o Prisma especificamente; Mint tem seu próprio módulo de desenho,
+sem depender deste."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -106,6 +113,13 @@ class PrismaReportData:
     rows: List[PrismaFileRow] = field(default_factory=list)
     pedidos_summary: List[PrismaPedidoRow] = field(default_factory=list)
     fabrics_summary: List[PrismaFabricRow] = field(default_factory=list)
+    # Totais em metros crus (não formatados) — usados pelo tema Mint
+    # (core/mint_report.py) na totalização final (Tecidos/Espaços/Total do
+    # rolo). O Prisma não os desenha, mas populá-los aqui evita duplicar o
+    # cálculo que `_build_prisma_report_data` já faz a partir de `blocks`.
+    fabric_total_m: float = 0.0
+    space_total_m: float = 0.0
+    roll_total_m: float = 0.0
 
 
 def _truncate_to_width(text: str, max_width: float, font_name: str, font_size: int) -> str:
@@ -188,7 +202,11 @@ def _draw_roll_name_footer(
     y -= 16
     c.setFillColorRGB(*_INK)
     c.setFont("Helvetica-Bold", 10)
-    c.drawCentredString(page_w / 2, y, f"Rolo: {data.roll_id}")
+    # Alinhado à esquerda, igual ao resto do comprovante (pedido do
+    # usuário, 05/12/2026) — mesmo ajuste já feito no Clássico em
+    # 22-25/11/2026 (ver modules/operacao/exporters.py:
+    # _draw_roll_name_footer), que nunca tinha chegado no Prisma.
+    c.drawString(PAGE_MARGIN, y, f"Rolo: {data.roll_id}")
     c.setFont("Helvetica", 10)
     return y - 14
 

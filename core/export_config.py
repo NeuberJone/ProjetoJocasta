@@ -13,7 +13,23 @@ EXPORT_MODULE = "Exportacao"
 
 REPORT_STYLE_CLASSIC = "classic"
 REPORT_STYLE_PRISMA = "prisma"
-VALID_REPORT_STYLES = {REPORT_STYLE_CLASSIC, REPORT_STYLE_PRISMA}
+REPORT_STYLE_MINT = "mint"
+VALID_REPORT_STYLES = {REPORT_STYLE_CLASSIC, REPORT_STYLE_PRISMA, REPORT_STYLE_MINT}
+
+# Variante de VISUALIZAÇÃO do tema Mint (só pré-visualização em tela — ver
+# core/mint_report.py e modules/operacao/exporters.py:export_mint_preview_pdf).
+MINT_VIEW_LIGHT = "light"
+MINT_VIEW_DARK = "dark"
+VALID_MINT_VIEWS = {MINT_VIEW_LIGHT, MINT_VIEW_DARK}
+
+# Variante de IMPRESSÃO/EXPORTAÇÃO do tema Mint. "economic" nunca desliga
+# nenhum cálculo, só remove preenchimentos coloridos do desenho — ver
+# core/mint_report.py. O Mint Dark (acima) NUNCA é usado aqui: a
+# exportação de produção (export_pdf/export_pdf_continuous) sempre desenha
+# em Mint Light, econômico ou não.
+MINT_PRINT_STANDARD = "standard"
+MINT_PRINT_ECONOMIC = "economic"
+VALID_MINT_PRINT_MODES = {MINT_PRINT_STANDARD, MINT_PRINT_ECONOMIC}
 
 EXPORT_DEFAULTS: dict = {
     "report_mode_default": "full",
@@ -57,12 +73,31 @@ EXPORT_DEFAULTS: dict = {
     # independente destas opções.
     "generate_mobile_comprovante_on_close": True,
     "generate_mobile_thumbnail_on_close": True,
+    # Pasta própria pro comprovante mobile E pro Gabarito mobile — os
+    # dois arquivos "mobile" do rolo (ver
+    # modules/operacao/parser.py:resolve_mobile_comprovante_dir) —
+    # pedido do usuário (02/12/2026, ajustado 03/12/2026: "cria uma
+    # pasta separada dos comprovantes normais... para os comprovantes e
+    # miniaturas mobile"). "" (padrão) usa a subpasta "Mobile" dentro da
+    # pasta normal de PDFs do rolo (`out_pdf_dir`), separada dos
+    # comprovantes normais — nunca mais junto deles. Configurada, usa a
+    # pasta informada em vez dessa subpasta.
+    "mobile_comprovante_output_dir": "",
     # Estilo do comprovante (ver especificação "Prisma"): instalações
     # existentes e novas sempre começam em Clássico — só muda se o usuário
     # escolher Prisma explicitamente em Configurações (read_module_cfg
     # preenche este campo a partir daqui quando ausente do JSON salvo, então
     # uma config antiga sem este campo também cai em Clássico automaticamente).
     "report_style": REPORT_STYLE_CLASSIC,
+    # Tema "Mint" (ver core/mint_report.py) — variante usada só na
+    # pré-visualização em tela (nunca na exportação/impressão de produção,
+    # que é sempre Light). Instalações existentes e novas sempre começam
+    # em Light, igual ao padrão de "report_style" acima.
+    "mint_preview_theme": MINT_VIEW_LIGHT,
+    # Variante de impressão/exportação do Mint — "economic" remove
+    # preenchimentos coloridos pra economizar tinta, sem mudar cálculo
+    # nenhum. Também começa sempre no padrão.
+    "mint_print_mode": MINT_PRINT_STANDARD,
 }
 
 
