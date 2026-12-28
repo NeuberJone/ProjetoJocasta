@@ -239,10 +239,21 @@ def _header_or_footer(c, page_w: float, y: float, data: PrismaReportData, pal: _
 
     c.setFillColorRGB(*pal.muted)
     c.setFont("Helvetica-Bold", 10)
-    c.drawString(PAGE_MARGIN, y, _date_time_label(data.generated_at_label))
+    date_label = _date_time_label(data.generated_at_label)
     fechamento = f"Fechamento por {data.operator}" if data.operator else "Fechamento pendente"
-    c.drawRightString(page_w - PAGE_MARGIN, y, fechamento)
-    y -= 10
+    # Lado a lado só cabe nas páginas largas (Clássico/Prisma-like); na
+    # largura estreita do Mint (8,5cm desde 1.6.105) as duas strings somadas
+    # passam da página e se sobrepõem — empilha em duas linhas quando não
+    # couberem juntas, nunca deixa sobrepor.
+    if _text_w(date_label, "Helvetica-Bold", 10) + _text_w(fechamento, "Helvetica-Bold", 10) + 12 <= usable_w:
+        c.drawString(PAGE_MARGIN, y, date_label)
+        c.drawRightString(page_w - PAGE_MARGIN, y, fechamento)
+        y -= 10
+    else:
+        c.drawString(PAGE_MARGIN, y, date_label)
+        y -= 12
+        c.drawString(PAGE_MARGIN, y, fechamento)
+        y -= 10
 
     c.setStrokeColorRGB(*pal.line)
     c.setLineWidth(1)
@@ -280,7 +291,11 @@ def _section_band(c, page_w: float, y: float, pal: _Palette, number: str, title:
         c.drawString(x, y - band_h + 10, number)
         x += _text_w(number, "Helvetica-Bold", 9) + 10
     c.setFillColorRGB(*pal.green_dark)
-    c.setFont("Helvetica-Bold", 13)
+    # Fonte dinâmica (mesma técnica do nome do rolo em `_header_or_footer`):
+    # na largura estreita do Mint (8,5cm desde 1.6.105), "Resumo de tecidos
+    # na ordem do rolo" no tamanho fixo de sempre passava da página.
+    size = _fit_size(title, page_w - PAGE_MARGIN - x, "Helvetica-Bold", 13, 8)
+    c.setFont("Helvetica-Bold", size)
     c.drawString(x, y - band_h + 9, title)
     return y - band_h - 10
 
@@ -439,34 +454,57 @@ def _draw_table(
     return y - 8
 
 
+def _table_col_widths(usable_w: float, headers: Sequence[str], rows: Sequence[Sequence[str]]) -> List[float]:
+    """Larguras calculadas a partir do conteúdo real (cabeçalho e linhas) das
+    colunas numéricas — Nº/Arquivos/Total sempre recebem só o que precisam,
+    e Pedido/Tecido (índice 1, a única coluna de texto livre) fica com todo
+    o resto. Os pontos fixos de antes (26/70/80, pensados pro Mint original
+    de 17cm) sobravam de propósito nessa largura, mas davam coluna de nome
+    NEGATIVA — e nome/Arquivos/Total sobrepostos — na largura estreita de
+    8,5cm (1.6.105)."""
+    bold_cols = {1, 3}
+    left_cols = {0, 1}
+    widths = [0.0, 0.0, 0.0, 0.0]
+    for ci in (0, 2, 3):
+        font = "Helvetica-Bold" if ci in bold_cols else "Helvetica"
+        content_w = max((_text_w(str(row[ci]), font, 8.5) for row in rows), default=0.0)
+        header_w = _text_w(headers[ci], "Helvetica-Bold", 7.5)
+        pad = 14 if ci in left_cols else 20
+        widths[ci] = max(content_w, header_w) + pad
+    widths[1] = max(30.0, usable_w - widths[0] - widths[2] - widths[3])
+    return widths
+
+
 def _pedidos_table(c, page_w, page_h, y, pal, data, mirrored, continuous) -> float:
     usable_w = page_w - 2 * PAGE_MARGIN
-    col_widths = [26, usable_w - 26 - 70 - 80, 70, 80]
+    headers = ["Nº", "Pedido", "Arquivos", "Total"]
     rows = [
         (str(i + 1), p.pedido, str(p.file_count), _label_mm(p.metros_label))
         for i, p in enumerate(data.pedidos_summary)
     ]
+    col_widths = _table_col_widths(usable_w, headers, rows)
     y = _section_band(c, page_w, y, pal, "02", "Pedidos no rolo")
     return _draw_table(
         c, page_w, page_h, y, pal, data, mirrored, continuous,
         "02   Pedidos no rolo (continuação)",
-        ["Nº", "Pedido", "Arquivos", "Total"], col_widths, rows,
+        headers, col_widths, rows,
     )
 
 
 def _tecidos_table(c, page_w, page_h, y, pal, data, mirrored, continuous) -> float:
     usable_w = page_w - 2 * PAGE_MARGIN
-    col_widths = [26, usable_w - 26 - 70 - 80, 70, 80]
+    headers = ["Nº", "Tecido", "Arquivos", "Total"]
     rows = []
     for i, f in enumerate(data.fabrics_summary):
         name = "Espaço" if f.is_space else f.fabric
         arquivos = "—" if f.is_space else str(f.file_count)
         rows.append((str(i + 1), name, arquivos, _label_mm(f.metros_label)))
+    col_widths = _table_col_widths(usable_w, headers, rows)
     y = _section_band(c, page_w, y, pal, "03", "Resumo de tecidos na ordem do rolo")
     return _draw_table(
         c, page_w, page_h, y, pal, data, mirrored, continuous,
         "03   Resumo de tecidos na ordem do rolo (continuação)",
-        ["Nº", "Tecido", "Arquivos", "Total"], col_widths, rows,
+        headers, col_widths, rows,
         is_space_row=lambda i: data.fabrics_summary[i].is_space,
     )
 

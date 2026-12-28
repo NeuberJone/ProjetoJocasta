@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.106] - 2026-12-28
+### Fixed
+- **Comprovante Mint saindo com texto sobreposto e ilegível na largura de produção** (achado do usuário, 28/12/2026, com um rolo real em `C:\PXCore\pdf\Operacao\rolls\2026\12\Mobile`: "da uma olhada no ultimo comprovante, você vai ver que tem palavras e números se sobrepondo"): o estreitamento do Mint pra 8,5cm (1.6.105) nunca foi conferido geometricamente nessa largura — só a largura A4 original (17cm) tinha espaço de sobra pros três pontos abaixo, todos corrigidos em `core/mint_report.py`:
+  - Cabeçalho/rodapé: data/hora (esquerda) e "Fechamento por X" (direita) eram sempre desenhados na MESMA linha (`_header_or_footer`) — a 8,5cm as duas strings somadas passam da largura da página e se sobrepõem no meio. Agora calcula a largura das duas antes de desenhar e empilha em duas linhas quando não couberem lado a lado.
+  - Título da seção "03  Resumo de tecidos na ordem do rolo" (`_section_band`) tinha fonte fixa (13pt), sem nenhum ajuste pra largura da página — saía cortado na borda. Agora usa a mesma técnica de fonte dinâmica já usada pro nome do rolo (`_fit_size`), encolhendo até caber.
+  - Colunas das tabelas "Pedidos no rolo"/"Resumo de tecidos" (`_pedidos_table`/`_tecidos_table`) tinham larguras fixas em pontos pras colunas Arquivos/Total (70/80pt, dimensionadas pro Mint original de 17cm) — a 8,5cm, a largura restante pra coluna de nome (Pedido/Tecido) ficava NEGATIVA, sobrepondo nome, contagem e total por completo. Nova `_table_col_widths`, calculada a partir da largura real do conteúdo (cabeçalho e linhas) de cada coluna numérica — a coluna de nome sempre fica com todo o espaço que sobrar, nunca menos que zero.
+- Testes novos: `tests/test_mint_report.py:NarrowMintPageNoOverlapTests` (4 casos — sobreposição na largura real de produção, nome de operador longo, título não passa da borda, e a mesma regra nunca quebra a largura de 17cm original), usando checagem geométrica de bounding box de texto (PyMuPDF), não só presença do texto como os testes de largura estreita já existentes faziam. Suíte completa: 867 passando, `compileall` limpo.
+
 ## [1.6.105] - 2026-12-23
 ### Changed
 - **Comprovante Mint ainda mais estreito** (pedido do usuário, 23/12/2026: "Pode ser ainda mais estreito, mais ou menos metade do que é atualmente"): `MINT_PAGE_WIDTH` (`modules/operacao/exporters.py`) caiu de 17 cm para 8,5 cm — Clássico e Prisma continuam em A4, sem mudança. Testes atualizados em `tests/test_mint_report.py` para o novo valor. Suíte completa: 863 passando, `compileall` limpo.

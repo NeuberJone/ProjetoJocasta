@@ -111,6 +111,118 @@ def _render_to_text(data: PrismaReportData, *, mirrored: bool = False, continuou
             doc.close()
 
 
+def _render_to_words(data: PrismaReportData, *, page_w: float, page_h: float = 1600, continuous: bool = True):
+    with tempfile.TemporaryDirectory() as tmp:
+        out_path = Path(tmp) / "out.pdf"
+        c = canvas.Canvas(str(out_path), pagesize=(page_w, page_h))
+        render_mint_report_body(c, page_w, page_h, data, mirrored=False, continuous=continuous)
+        c.save()
+        doc = fitz.open(str(out_path))
+        try:
+            words = []
+            for page in doc:
+                words.extend(page.get_text("words"))
+            return words
+        finally:
+            doc.close()
+
+
+def _overlapping_word_pairs(words):
+    """Palavras desenhadas na MESMA linha de base (mesmo `y` passado a
+    `drawString`/`drawRightString` — a borda inferior do bbox do PyMuPDF é
+    estável pra isso, ao contrário da superior, que varia com o tamanho da
+    fonte de cada palavra) e que também se cruzam horizontalmente — ou
+    seja, texto desenhado por cima de outro texto, ilegível na prática.
+    Comparar só a faixa vertical cheia do bbox (sem usar a base) dá falso
+    positivo entre linhas vizinhas quando uma delas usa fonte bem maior
+    (ex.: o nome do rolo, de até 30pt, encostando no rótulo "Ordem do
+    rolo" acima, de 11pt, sem nenhuma sobreposição visual de verdade)."""
+    pairs = []
+    for i in range(len(words)):
+        y1a = words[i][3]
+        x0a, x1a = words[i][0], words[i][2]
+        for j in range(i + 1, len(words)):
+            y1b = words[j][3]
+            if abs(y1a - y1b) < 1.0:
+                x0b, x1b = words[j][0], words[j][2]
+                horizontal_overlap = min(x1a, x1b) - max(x0a, x0b)
+                if horizontal_overlap > 1:
+                    pairs.append((words[i][4], words[j][4]))
+    return pairs
+
+
+class NarrowMintPageNoOverlapTests(unittest.TestCase):
+    """Rolo real reportado pelo usuário (28/12/2026): no comprovante mobile
+    Mint, gerado na largura de produção (`MINT_PAGE_WIDTH`, 8,5cm desde
+    1.6.105), o cabeçalho/rodapé (data x "Fechamento por"), o título "03
+    Resumo de tecidos na ordem do rolo" e as colunas das tabelas de
+    Pedidos/Tecidos saíam com texto sobreposto e ilegível — as larguras de
+    coluna fixas (26/70/80pt) e o texto de largura fixa foram pensados pro
+    Mint original de 17cm, e nunca testados geometricamente numa página tão
+    estreita quanto a de produção (os testes de largura estreita existentes
+    só conferiam que o texto aparecia, nunca que não se sobrepunha)."""
+
+    def _production_width_data(self) -> PrismaReportData:
+        fabrics = ["TELINHA", "RIBANA", "DRYFIT", "DRY FAVO"]
+        rows = []
+        fabrics_summary = []
+        for fabric in fabrics:
+            rows.append(PrismaFileRow(
+                end_time_label="28/12 11:00", pedido="ESPAÇO", document="espaco.jpeg",
+                fabric="ESPAÇO", is_space=True, tipo_label="", metros_label="1.00 m",
+            ))
+            fabrics_summary.append(PrismaFabricRow(fabric="ESPAÇO", file_count=1, metros_label="1.00 m", is_space=True))
+            rows.append(PrismaFileRow(
+                end_time_label="28/12 11:01", pedido="Diversos", document=f"N1 - {fabric.title()}.jpg",
+                fabric=fabric, is_space=False, tipo_label="Reposição", operador="Neuber",
+                metros_label="1.00 m",
+            ))
+            fabrics_summary.append(PrismaFabricRow(fabric=fabric, file_count=1, metros_label="1.00 m"))
+        return PrismaReportData(
+            roll_id="M1_N_28-12-2026_0314", is_test_roll=False, printer_full_name="Mimaki · M1",
+            machine_code="M1", operator="Neuber", generated_at_label="28/12/2026 11:06:52",
+            mode="full", prints_count=4, pedidos_count=1, fabrics_count=4, tipos_label="REPOSIÇÃO",
+            normal_pedidos_count=0, reposicao_files_count=4, reposicao_operator_label="Neuber",
+            rows=rows,
+            pedidos_summary=[PrismaPedidoRow(pedido="Diversos", file_count=4, metros_label="3.59 m")],
+            fabrics_summary=fabrics_summary,
+            fabric_total_m=3.59, space_total_m=4.0, roll_total_m=7.59,
+        )
+
+    def _mint_width(self) -> float:
+        from modules.operacao.exporters import MINT_PAGE_WIDTH
+        return MINT_PAGE_WIDTH
+
+    def test_no_overlapping_text_at_production_mint_width(self):
+        data = self._production_width_data()
+        words = _render_to_words(data, page_w=self._mint_width())
+        overlaps = _overlapping_word_pairs(words)
+        self.assertEqual(overlaps, [], f"texto sobreposto: {overlaps}")
+
+    def test_header_date_and_fechamento_never_overlap_even_with_long_operator_name(self):
+        data = self._production_width_data()
+        data.operator = "Maria das Graças de Oliveira Santos"
+        words = _render_to_words(data, page_w=self._mint_width())
+        overlaps = _overlapping_word_pairs(words)
+        self.assertEqual(overlaps, [])
+
+    def test_section_title_never_overflows_narrow_page(self):
+        data = self._production_width_data()
+        words = _render_to_words(data, page_w=self._mint_width())
+        page_w = self._mint_width()
+        for x0, y0, x1, y1, text, *_ in words:
+            self.assertLessEqual(x1, page_w, f"'{text}' passa da borda da página ({x1} > {page_w})")
+
+    def test_table_columns_never_overlap_at_17cm_either(self):
+        """Regressão: a largura original do Mint (17cm, 1.6.103/104) também
+        não pode ganhar sobreposição com as larguras de coluna dinâmicas."""
+        data = self._production_width_data()
+        wide_w = 17 / 2.54 * 72.0
+        words = _render_to_words(data, page_w=wide_w)
+        overlaps = _overlapping_word_pairs(words)
+        self.assertEqual(overlaps, [])
+
+
 class RenderMintReportBodyTests(unittest.TestCase):
     def test_full_mode_contains_all_sections_and_data(self):
         text, _ = _render_to_text(_sample_data("full"))
