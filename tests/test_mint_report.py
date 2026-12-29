@@ -222,6 +222,38 @@ class NarrowMintPageNoOverlapTests(unittest.TestCase):
         overlaps = _overlapping_word_pairs(words)
         self.assertEqual(overlaps, [])
 
+    def test_multi_word_pedido_name_in_table_never_overlaps_columns(self):
+        """Rolo real (29/12/2026, `M1_N_29-12-2026_0318`): um pedido de duas
+        palavras ("COM PRIMOS") era mais largo do que a largura "sobra tudo
+        pro nome" calculada por `_table_col_widths` — a largura era
+        calculada certa, mas nunca aplicada ao desenho da célula, então o
+        nome vazava por cima de Arquivos/Total. `_table_col_widths` dá pra
+        coluna 1 só o que sobra das outras três, então um nome mais largo
+        do que isso é o caso de todo rolo com pedido/tecido de nome longo,
+        não uma coincidência deste rolo."""
+        data = self._production_width_data()
+        data.pedidos_summary = [PrismaPedidoRow(pedido="COM PRIMOS BORGES LTDA", file_count=3, metros_label="8,95 m")]
+        data.fabrics_summary = [PrismaFabricRow(fabric="DRY FAVO MISTO ESPECIAL", file_count=3, metros_label="8,95 m")]
+        words = _render_to_words(data, page_w=self._mint_width())
+        overlaps = _overlapping_word_pairs(words)
+        self.assertEqual(overlaps, [], f"texto sobreposto: {overlaps}")
+        self.assertIn("COM", [w[4] for w in words])
+        self.assertIn("LTDA", [w[4] for w in words])  # nunca corta/trunca (seção 4 da especificação)
+
+    def test_continuation_header_never_overflows_with_long_real_roll_id(self):
+        """Mesmo rolo real: `_continuation_header` desenhava
+        "Ordem do rolo — M1_N_29-12-2026_0318 (continuação)" em 11pt fixo,
+        sem nenhum ajuste de largura — saía cortado na borda da página
+        estreita assim que o comprovante precisava de uma segunda página."""
+        data = self._production_width_data()
+        data.roll_id = "M1_N_29-12-2026_0318"
+        data.rows = list(data.rows) * 30  # força quebra de página no modo normal (não contínuo)
+        words = _render_to_words(data, page_w=self._mint_width(), page_h=841.89, continuous=False)
+        page_w = self._mint_width()
+        for x0, y0, x1, y1, text, *_ in words:
+            self.assertLessEqual(x1, page_w + 0.5, f"'{text}' passa da borda da página ({x1} > {page_w})")
+        self.assertIn("continuação", "".join(w[4] for w in words))
+
 
 class RenderMintReportBodyTests(unittest.TestCase):
     def test_full_mode_contains_all_sections_and_data(self):

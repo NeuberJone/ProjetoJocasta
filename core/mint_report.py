@@ -39,7 +39,12 @@ from core.format import fmt_m
 from core.pdf_text import wrap_pdf_text as _wrap
 from core.prisma_report import PrismaReportData
 
-PAGE_MARGIN = 40
+# Reduzida de 40 pra 16 (29/12/2026, achado real: rolo 342 só usava 66,8% da
+# largura do Mint estreito — 8,5cm desde 1.6.105 — com a margem antiga,
+# alongando o comprovante à toa). Constante só deste módulo (nunca importada
+# em outro lugar, ver topo do arquivo) — não afeta Clássico/Prisma, que têm
+# seu próprio PAGE_MARGIN em core/prisma_report.py.
+PAGE_MARGIN = 16
 
 
 def _rgb(hex_code: str) -> tuple:
@@ -189,8 +194,13 @@ def _continuation_header(c, page_w: float, y: float, data: PrismaReportData, pal
     c.rect(PAGE_MARGIN, y, usable_w, 3, stroke=0, fill=1)
     y -= 16
     c.setFillColorRGB(*pal.ink)
-    c.setFont("Helvetica-Bold", 11)
-    c.drawString(PAGE_MARGIN, y, f"Ordem do rolo — {data.roll_id} (continuação)")
+    # Fonte dinâmica (mesma técnica de `_section_band`/`_header_or_footer`):
+    # achado real (29/12/2026, rolo 342) — "Ordem do rolo — M1_N_29-12-2026_0318
+    # (continuação)" em 11pt fixo passava da borda da página estreita do Mint.
+    title = f"Ordem do rolo — {data.roll_id} (continuação)"
+    size = _fit_size(title, usable_w, "Helvetica-Bold", 11, 7)
+    c.setFont("Helvetica-Bold", size)
+    c.drawString(PAGE_MARGIN, y, title)
     y -= 10
     c.setStrokeColorRGB(*pal.line)
     c.setLineWidth(1)
@@ -440,9 +450,22 @@ def _draw_table(
         x = PAGE_MARGIN + 6
         for ci, (cell, w) in enumerate(zip(row, col_widths)):
             c.setFillColorRGB(*text_color)
-            c.setFont("Helvetica-Bold" if ci in bold_cols else "Helvetica", 8.5)
+            font = "Helvetica-Bold" if ci in bold_cols else "Helvetica"
+            c.setFont(font, 8.5)
             if ci in left_cols:
-                c.drawString(x, y - 11, str(cell))
+                text = str(cell)
+                # Só a coluna 1 (Pedido/Tecido, texto livre) precisa de ajuste: as
+                # outras têm largura calculada em cima do próprio conteúdo
+                # (`_table_col_widths`), nunca menor que ele. Achado real
+                # (29/12/2026, rolo 342): pedido com duas palavras ("COM PRIMOS")
+                # passava da largura calculada e sobrepunha Arquivos/Total — a
+                # largura "sobra tudo pro nome" nunca foi, de fato, aplicada ao
+                # desenho, só ao cálculo. Encolhe a fonte (mesma técnica do nome
+                # do rolo/título de seção) em vez de cortar: Mint nunca trunca
+                # texto (ver `test_pagination_repeats_continuation_header_never_truncates`).
+                if ci == 1:
+                    c.setFont(font, _fit_size(text, w - 8, font, 8.5, 5))
+                c.drawString(x, y - 11, text)
             else:
                 c.drawRightString(x + w - 10, y - 11, str(cell))
             x += w
